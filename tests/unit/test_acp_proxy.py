@@ -370,6 +370,34 @@ class TestBind:
         assert set_model_call["value"] == "opus-4.6"  # namespace stripped
         assert set_model_call["session_id"] == backend.session_id
 
+    def test_backend_hears_the_clients_capabilities_less_subagent_sessions(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A backend told of ``subagents`` exposes child sessions, and the proxy holds one session.
+
+        Every backend session id is rewritten to the proxy's own, so the
+        client would get a child's output as the parent's.  The rest of what
+        the client stated reaches the backend as it stands.
+        """
+        from acp.schema import ClientCapabilities, SubagentCapabilities
+
+        backend = _FakeBackend()
+        _patch_spawn(monkeypatch, backend)
+        proxy = _new_proxy(["claude:opus-4.6"])
+        stated = ClientCapabilities(terminal=True, subagents=SubagentCapabilities())
+
+        async def _drive() -> None:
+            await proxy.initialize(protocol_version=1, client_capabilities=stated)
+            await proxy.new_session(cwd="/x", mcp_servers=[])
+            await _pick_model(proxy, "claude:opus-4.6")
+
+        asyncio.run(_drive())
+
+        heard = backend.calls[0][1]["client_capabilities"]
+        assert heard.subagents is None
+        assert heard.terminal is True
+        assert stated.subagents is not None  # the client's own statement is left as it was
+
     def test_backend_without_model_selector_binds_anyway(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

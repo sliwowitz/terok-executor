@@ -275,9 +275,10 @@ class ACPProxy:
     ) -> InitializeResponse:
         """Answer ``initialize`` locally and capture the client's caps.
 
-        ``client_capabilities`` is replayed verbatim on the backend's
+        ``client_capabilities`` is replayed on the backend's
         ``initialize`` during bind — whatever the client said it can do,
-        the backend believes.  ``client_info`` is accepted to satisfy
+        the backend believes, except what the proxy cannot carry
+        (``_carried_capabilities``).  ``client_info`` is accepted to satisfy
         the protocol but discarded (the proxy doesn't relay it).
         """
         del protocol_version, client_info
@@ -827,7 +828,7 @@ class ACPProxy:
             self._backend = backend
             await backend.initialize(
                 protocol_version=PROTOCOL_VERSION,
-                client_capabilities=self._client_capabilities or ClientCapabilities(),
+                client_capabilities=self._carried_capabilities(),
             )
             new_resp = await backend.new_session(
                 cwd=CONTAINER_WORKSPACE,
@@ -843,6 +844,18 @@ class ACPProxy:
             raise AgentBindError(f"bind {agent_id!r}: {exc}") from exc
         self._bound_agent = agent_id
         _logger.debug("ACP proxy: bound agent=%r model=%r", agent_id, model_id)
+
+    def _carried_capabilities(self) -> ClientCapabilities:
+        """What the backend is told the client can do: the client's word, less subagent sessions.
+
+        A backend that hears ``subagents`` exposes each subagent as a child
+        session with an id of its own.  The proxy holds one session and
+        rewrites every backend session id to it
+        ([`CLIENT_SESSION_ID`][terok_executor.acp.proxy.CLIENT_SESSION_ID]),
+        so the client would get a child's output as the parent's.
+        """
+        capabilities = self._client_capabilities or ClientCapabilities()
+        return capabilities.model_copy(update={"subagents": None})
 
     async def _teardown_backend(self) -> None:
         """Close the backend exit stack and reset state for a possible rebind."""
