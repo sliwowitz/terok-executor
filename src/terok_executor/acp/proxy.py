@@ -41,6 +41,13 @@ and model selection now rides the generic config-option mechanism that
 older Zed already used.  That collapsed two code paths into one: the
 proxy speaks config options to the client *and* to the backend.
 
+SDK 1.x keeps the protocol's unstable methods in the same ``Agent`` and
+``Client`` classes as the stable ones, and refuses them at dispatch unless a
+connection is built with ``use_unstable_protocol``.  The proxy implements
+every member, so it satisfies both protocols under the type checker, and it
+builds its connections without that flag: an unstable method answers
+``method_not_found`` to its caller, whatever its forwarder here would do.
+
 V1 takes shortcuts where the design is still settling: one session per
 connection (Zed reconnects on every chat — fix on the roadmap), one
 bound agent per session (no cross-agent switches without reconnect),
@@ -64,13 +71,18 @@ from acp.schema import (
     AgentPlanRemovedUpdate,
     AgentPlanUpdate,
     AgentThoughtChunk,
+    ArchiveSessionResponse,
+    AuthAccount,
     AuthenticateResponse,
+    AuthStatusResponse,
     AvailableCommandsUpdate,
     ClientCapabilities,
     ConfigOptionUpdate,
     CreateElicitationResponse,
     CreateTerminalResponse,
     CurrentModeUpdate,
+    DeleteSessionResponse,
+    DisableProviderResponse,
     ElicitationMode,
     ElicitationSessionScope,
     EnvVariable,
@@ -78,10 +90,15 @@ from acp.schema import (
     HttpMcpServer,
     Implementation,
     InitializeResponse,
+    InitialSessionConfigOption1,
+    InitialSessionConfigOption2,
     KillTerminalResponse,
+    ListProvidersResponse,
     ListSessionsResponse,
     LoadSessionResponse,
+    LogoutResponse,
     McpServerStdio,
+    MessageMcpResponse,
     NewSessionResponse,
     PermissionOption,
     PromptResponse,
@@ -90,13 +107,27 @@ from acp.schema import (
     RequestPermissionResponse,
     ResumeSessionResponse,
     SessionInfoUpdate,
+    SessionOptionsResponse,
+    SessionStatusResponse,
+    SessionUpdateCompactionSummaryChunk,
+    SessionUpdateCompactionUpdate,
+    SessionUpdateCursorUpdate,
+    SessionUpdateNotice,
+    SessionUpdatePromptSuggestionsUpdate,
+    SessionUpdateSessionMessage,
+    SessionUpdateSessionMessageChunk,
+    SessionUpdateSubagentUpdate,
+    SetProviderResponse,
     SetSessionConfigOptionResponse,
     SetSessionModeResponse,
+    SetSessionTitleResponse,
     SseMcpServer,
+    SystemPrompt,
     TerminalOutputResponse,
     ToolCallProgress,
     ToolCallStart,
     ToolCallUpdate,
+    UnarchiveSessionResponse,
     UsageUpdate,
     UserMessageChunk,
     WaitForTerminalExitResponse,
@@ -153,6 +184,14 @@ SessionUpdatePayload = (
     | ConfigOptionUpdate
     | SessionInfoUpdate
     | UsageUpdate
+    | SessionUpdateNotice
+    | SessionUpdateCompactionUpdate
+    | SessionUpdateCompactionSummaryChunk
+    | SessionUpdatePromptSuggestionsUpdate
+    | SessionUpdateCursorUpdate
+    | SessionUpdateSubagentUpdate
+    | SessionUpdateSessionMessage
+    | SessionUpdateSessionMessageChunk
 )
 
 McpServerConfig = HttpMcpServer | SseMcpServer | AcpMcpServer | McpServerStdio
@@ -163,6 +202,13 @@ verbatim through four session-opening methods, and the union must stay
 identical to the SDK's — ``list`` is invariant, so a member missing here
 (``AcpMcpServer`` was, before ACP 1.16 added it) makes every forward a
 type error rather than silently dropping a server.
+"""
+
+InitialConfigOption = InitialSessionConfigOption1 | InitialSessionConfigOption2
+"""An initial config-option value a session-opening request may carry.
+
+Spelled once for the same reason as ``McpServerConfig``: four methods take
+the list, and it must stay identical to the SDK's.
 """
 
 
@@ -248,6 +294,8 @@ class ACPProxy:
         cwd: str,
         additional_directories: list[str] | None = None,
         mcp_servers: list[McpServerConfig] | None = None,
+        system_prompt: SystemPrompt | None = None,
+        config_options: list[InitialConfigOption] | None = None,
         **_kw: Any,
     ) -> NewSessionResponse:
         """Answer ``session/new`` with the aggregated model list.
@@ -256,8 +304,13 @@ class ACPProxy:
         so the client can proceed to model selection before any backend
         exists.  The real backend session id is captured on bind and
         translated on every forwarded frame.
+
+        ``system_prompt`` and ``config_options`` are accepted to satisfy the
+        protocol and discarded: a client may send either only to an agent
+        that advertises the matching session capability, and the proxy
+        advertises neither.
         """
-        del cwd
+        del cwd, system_prompt, config_options
         if self._session_announced:
             raise RequestError.invalid_request(
                 {"details": "proxy supports one session per connection (v1)"}
@@ -335,6 +388,8 @@ class ACPProxy:
         session_id: str,
         mcp_servers: list[McpServerConfig] | None = None,
         additional_directories: list[str] | None = None,
+        system_prompt: SystemPrompt | None = None,
+        config_options: list[InitialConfigOption] | None = None,
         **_kw: Any,
     ) -> LoadSessionResponse | None:
         """Forward to bound backend (v1 advertises no session-load capability)."""
@@ -345,12 +400,15 @@ class ACPProxy:
             session_id=backend_session,
             additional_directories=additional_directories,
             mcp_servers=mcp_servers,
+            system_prompt=system_prompt,
+            config_options=config_options,
         )
 
     async def list_sessions(
         self,
         cwd: str | None = None,
         cursor: str | None = None,
+        archived: str | None = None,
         **_kw: Any,
     ) -> ListSessionsResponse:
         """Forward to bound backend.
@@ -359,14 +417,17 @@ class ACPProxy:
         1.16 — listing is scoped by ``cwd`` alone now.
         """
         backend, _ = self._require_bound()
-        return await backend.list_sessions(cursor=cursor, cwd=cwd)
+        return await backend.list_sessions(cursor=cursor, cwd=cwd, archived=archived)
 
     async def fork_session(
         self,
         session_id: str,
         cwd: str,
+        cursor_id: str | None = None,
         additional_directories: list[str] | None = None,
         mcp_servers: list[McpServerConfig] | None = None,
+        system_prompt: SystemPrompt | None = None,
+        config_options: list[InitialConfigOption] | None = None,
         **_kw: Any,
     ) -> ForkSessionResponse:
         """Forward to bound backend."""
@@ -375,8 +436,11 @@ class ACPProxy:
         return await backend.fork_session(
             cwd=cwd,
             session_id=backend_session,
+            cursor_id=cursor_id,
             additional_directories=additional_directories,
             mcp_servers=mcp_servers,
+            system_prompt=system_prompt,
+            config_options=config_options,
         )
 
     async def resume_session(
@@ -385,6 +449,8 @@ class ACPProxy:
         cwd: str,
         additional_directories: list[str] | None = None,
         mcp_servers: list[McpServerConfig] | None = None,
+        system_prompt: SystemPrompt | None = None,
+        config_options: list[InitialConfigOption] | None = None,
         **_kw: Any,
     ) -> ResumeSessionResponse:
         """Forward to bound backend."""
@@ -395,6 +461,8 @@ class ACPProxy:
             session_id=backend_session,
             additional_directories=additional_directories,
             mcp_servers=mcp_servers,
+            system_prompt=system_prompt,
+            config_options=config_options,
         )
 
     async def close_session(self, session_id: str, **_kw: Any) -> Any:
@@ -412,6 +480,103 @@ class ACPProxy:
             return await self._backend.close_session(session_id=self._backend_session_id)
         finally:
             await self._teardown_backend()
+
+    async def delete_session(self, session_id: str, **_kw: Any) -> DeleteSessionResponse:
+        """Forward to bound backend."""
+        self._require_client_session(session_id)
+        backend, backend_session = self._require_bound()
+        return await backend.delete_session(session_id=backend_session)
+
+    async def archive_session(self, session_id: str, **_kw: Any) -> ArchiveSessionResponse:
+        """Forward to bound backend."""
+        self._require_client_session(session_id)
+        backend, backend_session = self._require_bound()
+        return await backend.archive_session(session_id=backend_session)
+
+    async def unarchive_session(self, session_id: str, **_kw: Any) -> UnarchiveSessionResponse:
+        """Forward to bound backend."""
+        self._require_client_session(session_id)
+        backend, backend_session = self._require_bound()
+        return await backend.unarchive_session(session_id=backend_session)
+
+    async def session_status(self, session_id: str, **_kw: Any) -> SessionStatusResponse:
+        """Forward to bound backend."""
+        self._require_client_session(session_id)
+        backend, backend_session = self._require_bound()
+        return await backend.session_status(session_id=backend_session)
+
+    async def set_session_title(
+        self, session_id: str, title: str, **_kw: Any
+    ) -> SetSessionTitleResponse:
+        """Forward to bound backend."""
+        self._require_client_session(session_id)
+        backend, backend_session = self._require_bound()
+        return await backend.set_session_title(session_id=backend_session, title=title)
+
+    async def session_options(
+        self,
+        cwd: str,
+        additional_directories: list[str] | None = None,
+        session_id: str | None = None,
+        **_kw: Any,
+    ) -> SessionOptionsResponse:
+        """Forward to bound backend; a session id is optional, and translated when given."""
+        if session_id is not None:
+            self._require_client_session(session_id)
+        backend, backend_session = self._require_bound()
+        return await backend.session_options(
+            cwd=cwd,
+            additional_directories=additional_directories,
+            session_id=None if session_id is None else backend_session,
+        )
+
+    async def auth_status(self, **_kw: Any) -> AuthStatusResponse:
+        """Forward to bound backend."""
+        backend, _ = self._require_bound()
+        return await backend.auth_status()
+
+    async def logout(self, **_kw: Any) -> LogoutResponse:
+        """Forward to bound backend."""
+        backend, _ = self._require_bound()
+        return await backend.logout()
+
+    async def list_providers(self, **_kw: Any) -> ListProvidersResponse:
+        """Forward to bound backend."""
+        backend, _ = self._require_bound()
+        return await backend.list_providers()
+
+    async def set_provider(
+        self,
+        provider_id: str,
+        api_type: str,
+        base_url: str,
+        headers: dict[str, str] | None = None,
+        **_kw: Any,
+    ) -> SetProviderResponse:
+        """Forward to bound backend."""
+        backend, _ = self._require_bound()
+        return await backend.set_provider(
+            provider_id=provider_id, api_type=api_type, base_url=base_url, headers=headers
+        )
+
+    async def disable_provider(self, provider_id: str, **_kw: Any) -> DisableProviderResponse:
+        """Forward to bound backend."""
+        backend, _ = self._require_bound()
+        return await backend.disable_provider(provider_id=provider_id)
+
+    async def notify_mcp(
+        self,
+        server_id: str,
+        request_id: str,
+        method: str,
+        params: dict[str, Any] | None = None,
+        **_kw: Any,
+    ) -> None:
+        """Forward an MCP-over-ACP notification to the bound backend (silent if not bound)."""
+        if self._backend is not None:
+            await self._backend.notify_mcp(
+                server_id=server_id, request_id=request_id, method=method, params=params
+            )
 
     async def ext_method(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
         """Forward extension methods to the bound backend."""
@@ -548,6 +713,36 @@ class ACPProxy:
     async def complete_elicitation(self, elicitation_id: str, **_kw: Any) -> None:
         """Forward the completion of an out-of-band elicitation to the client."""
         await self._require_client().complete_elicitation(elicitation_id=elicitation_id)
+
+    async def mcp_message(
+        self,
+        server_id: str,
+        request_id: str,
+        method: str,
+        params: dict[str, Any] | None = None,
+        session_id: str | None = None,
+        tool_call_id: str | None = None,
+        **_kw: Any,
+    ) -> MessageMcpResponse:
+        """Forward an MCP-over-ACP request to the connected client.
+
+        The backend names *its* session when it names one, so the id gets the
+        rewrite every other backend → client frame gets.
+        """
+        return await self._require_client().mcp_message(
+            server_id=server_id,
+            request_id=request_id,
+            method=method,
+            params=params,
+            session_id=None if session_id is None else CLIENT_SESSION_ID,
+            tool_call_id=tool_call_id,
+        )
+
+    async def auth_status_update(
+        self, state: str, accounts: list[AuthAccount] | None = None, **_kw: Any
+    ) -> None:
+        """Forward a change of the backend's sign-in state to the connected client."""
+        await self._require_client().auth_status_update(state=state, accounts=accounts)
 
     # ── Bind ──────────────────────────────────────────────────────────
 
