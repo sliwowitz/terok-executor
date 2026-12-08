@@ -173,7 +173,6 @@ class RawSession(StrictModel):
 class RawCapabilities(StrictModel):
     """``capabilities:`` — agent-specific feature toggles."""
 
-    add_dir: bool = False
     log_format: Literal["plain", "claude-stream-json"] = "plain"
 
 
@@ -722,7 +721,6 @@ class RawAgentYaml(StrictModel):
             continue_flag=sess.continue_flag,
             session_file=sess.session_file,
             supports_session_hook=sess.supports_hook,
-            supports_add_dir=caps.add_dir,
             log_format=caps.log_format,
             refuse_subcommands=tuple(wrap.refuse_subcommands),
             protocol=self.protocol,

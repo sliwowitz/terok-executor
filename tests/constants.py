@@ -57,6 +57,9 @@ CONTAINER_TEROK_SHARE_DIR = Path("/usr/local/share/terok")
 CONTAINER_CLAUDE_MEMORY_OVERRIDE = "/home/dev/.claude/projects/${PROJECT_ID}-workspace/memory"
 """Literal shell path used in generated Claude wrapper memory override assertions."""
 
+CONTAINER_CLAUDE_MANAGED_DIR = "/etc/claude-code"
+"""Container directory holding Claude's managed settings, as the init script spells it."""
+
 CONTAINER_BIN_DIR = "/usr/local/bin"
 """Container directory the roster's install snippets symlink pinned aliases into."""
 
