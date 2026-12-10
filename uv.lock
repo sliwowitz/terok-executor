@@ -2752,8 +2752,8 @@ test = [
 
 [[package]]
 name = "terok-sandbox"
-version = "0.7.2.dev578+g222f6f9aa"
-source = { git = "https://github.com/sliwowitz/terok-sandbox.git?rev=feat%2Fpinned-allow#222f6f9aa5c474d84064747914273ae99bdf5cfd" }
+version = "0.7.2.dev579+g9cd3346bd"
+source = { git = "https://github.com/sliwowitz/terok-sandbox.git?rev=feat%2Fpinned-allow#9cd3346bd21e3e77b941d7e9cc521e50cf1081e7" }
 dependencies = [
     { name = "aiohttp" },
     { name = "cryptography" },
@@ -2772,8 +2772,8 @@ dependencies = [
 
 [[package]]
 name = "terok-shield"
-version = "0.10.1.dev463+g34a207170"
-source = { git = "https://github.com/sliwowitz/terok-shield.git?rev=feat%2Fpinned-allow#34a207170a9a37fb9920aba1d99e0ef480a950f7" }
+version = "0.10.1.dev465+g23c81a7d3"
+source = { git = "https://github.com/sliwowitz/terok-shield.git?rev=feat%2Fpinned-allow#23c81a7d38ffba031662904e1daba5bdafbb72fc" }
 dependencies = [
     { name = "pydantic" },
     { name = "pyyaml" },
