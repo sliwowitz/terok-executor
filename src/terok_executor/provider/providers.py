@@ -271,9 +271,6 @@ class Agent:
     supports_session_hook: bool
     """Whether the agent supports SessionStart hooks (Claude only)."""
 
-    supports_add_dir: bool
-    """Whether the agent supports ``--add-dir "/"`` (Claude only)."""
-
     # -- Log formatting --
 
     log_format: str
@@ -387,7 +384,7 @@ class Agent:
 
         Returns a bash command string suitable for ``["bash", "-lc", cmd]``.
         Dispatches to provider-specific assembly: Claude routes through the
-        shell wrapper (which adds ``--add-dir``, git env); everything else
+        shell wrapper (which adds instructions, git env); everything else
         uses the generic shape with subcommand + flags.
         """
         if self.name == "claude":
@@ -403,7 +400,7 @@ class Agent:
         """Build the headless command for Claude using the wrapper function.
 
         Claude uses the ``claude()`` wrapper from ``terok-executor.sh`` which
-        handles ``--add-dir``, git env, and timeout.
+        handles instructions, git env, and timeout.
         """
         flags = ""
         if model:

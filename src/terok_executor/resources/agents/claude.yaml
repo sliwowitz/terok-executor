@@ -27,7 +27,6 @@ session:
   supports_hook: true
 
 capabilities:
-  add_dir: true
   log_format: claude-stream-json
 
 # Login is performed on the host via `terok auth claude` (writes a phantom

@@ -100,9 +100,12 @@ fi
 # task_runners.py injecting env vars into the container.
 # Codex has no env var or managed config — it uses CLI flags via the wrapper.
 if [[ "${TEROK_UNRESTRICTED:-}" == "1" ]]; then
-  # Claude: managed-settings.json has highest precedence, per-container.
+  # Claude: managed-settings.json has highest precedence, per-container.  A
+  # directory granted here needs no trust prompt, unlike one passed with
+  # --add-dir, so the whole container is the agent's without asking.  A
+  # restricted task grants no directory beyond the one Claude starts in.
   if [[ -d /etc/claude-code ]]; then
-    printf '{"permissions":{"defaultMode":"bypassPermissions"}}\n' \
+    printf '{"permissions":{"defaultMode":"bypassPermissions","additionalDirectories":["/"]}}\n' \
       > /etc/claude-code/managed-settings.json
   fi
 fi

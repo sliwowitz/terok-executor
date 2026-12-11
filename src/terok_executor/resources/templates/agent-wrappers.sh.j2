@@ -365,7 +365,6 @@ claude() {
     local _args=()
     [ -r /usr/local/share/terok/terok-env-git-identity.sh ] && \
         . /usr/local/share/terok/terok-env-git-identity.sh
-    _args+=(--add-dir "/")
     [ -f /home/dev/.terok/input/instructions.md ] && \
         _args+=(--append-system-prompt "$(cat /home/dev/.terok/input/instructions.md)")
     local _resumed=""

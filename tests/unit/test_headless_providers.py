@@ -112,10 +112,9 @@ class TestGenerateAgentWrapper:
     """Tests for generate_agent_wrapper() per provider."""
 
     def test_claude_wrapper_uses_claude_function(self) -> None:
-        """Claude wrapper defines a claude() function with --add-dir."""
+        """Claude wrapper defines a claude() function."""
         wrapper = _provider_wrapper("claude")
         assert "claude()" in wrapper
-        assert "--add-dir" in wrapper
 
     def test_generic_wrapper_has_timeout_support(self) -> None:
         """All non-Claude wrappers support --terok-timeout."""

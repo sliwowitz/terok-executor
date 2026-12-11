@@ -247,7 +247,6 @@ class TestDeserializeProvider:
         assert p.continue_flag is None
         assert p.session_file is None
         assert p.supports_session_hook is True
-        assert p.supports_add_dir is True
         assert p.log_format == "claude-stream-json"
 
     def test_codex_subcommand_and_flags(self) -> None:

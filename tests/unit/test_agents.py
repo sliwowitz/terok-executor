@@ -44,10 +44,10 @@ class TestGenerateClaudeWrapper:
     """Tests for _generate_claude_wrapper."""
 
     def test_basic_wrapper(self) -> None:
-        """Wrapper includes add-dir / and git env vars."""
+        """Wrapper applies git env vars and grants no directory on the command line."""
         wrapper = generate_agent_wrapper(AGENTS["claude"])
         assert "claude()" in wrapper
-        assert '--add-dir "/"' in wrapper
+        assert "--add-dir" not in wrapper
         assert "_terok_apply_git_identity Claude noreply@anthropic.com" in wrapper
 
     def test_wrapper_does_not_synthesize_agents_flag(self) -> None:

@@ -279,7 +279,7 @@ def test_harness_uses_non_fhs_tools_without_host_launchers(
     result = sandbox.run("claude", "--terok-timeout", "5")
 
     assert result.returncode == 0, result.stderr
-    assert sandbox.calls == ["ARGV:--add-dir / --resume abc"]
+    assert sandbox.calls == ["ARGV:--resume abc"]
     assert (sandbox.bin / "bash").readlink() == host_bin / "bash"
     assert sandbox.run("command", "-v", "opencode-provider").returncode == 1
 
@@ -324,14 +324,14 @@ class TestNewSession:
         harness.stub("claude")
         harness.session("claude-session.txt", "abc")
         assert harness.run("claude").returncode == 0
-        assert harness.calls == ["ARGV:--add-dir / --resume abc"]
+        assert harness.calls == ["ARGV:--resume abc"]
 
     def test_flag_skips_resume_and_keeps_file(self, harness: Harness) -> None:
         """The flag drops --resume; the file stays for the agent's capture to overwrite."""
         harness.stub("claude")
         session = harness.session("claude-session.txt", "abc")
         assert harness.run("claude", "--terok-new-session").returncode == 0
-        assert harness.calls == ["ARGV:--add-dir /"]
+        assert harness.calls == ["ARGV:"]
         assert session.read_text() == "abc\n"
 
     def test_generic_wrapper_honours_flag(self, harness: Harness) -> None:
@@ -562,7 +562,7 @@ class TestResumeHint:
         assert result.returncode == 7
         assert "resumed session abc" in result.stderr
         assert "claude --terok-new-session" in result.stderr
-        assert harness.calls == ["ARGV:--add-dir / --resume abc"]
+        assert harness.calls == ["ARGV:--resume abc"]
         assert session.read_text() == "abc\n"
 
     def test_headless_failed_resume_hints_too(self, harness: Harness) -> None:
@@ -572,7 +572,7 @@ class TestResumeHint:
         result = harness.run("claude", "--terok-timeout", "5", rc=3)
         assert result.returncode == 3
         assert "resumed session abc" in result.stderr
-        assert harness.calls == ["ARGV:--add-dir / --resume abc"]
+        assert harness.calls == ["ARGV:--resume abc"]
 
     def test_fast_failure_without_injected_resume_is_left_alone(self, harness: Harness) -> None:
         """The regression: a caller's own bad --resume must not trigger any wrapper reaction."""
@@ -581,7 +581,7 @@ class TestResumeHint:
         result = harness.run("claude", "--resume", "bogus", rc=1)
         assert result.returncode == 1
         assert "terok:" not in result.stderr
-        assert harness.calls == ["ARGV:--add-dir / --resume bogus"]
+        assert harness.calls == ["ARGV:--resume bogus"]
         assert session.read_text() == "abc\n"
 
     def test_signal_and_timeout_exits_do_not_hint(self, harness: Harness) -> None:
@@ -750,7 +750,7 @@ class TestAgentHistory:
         result = harness.run("claude", rc=7)
         assert result.returncode == 7
         assert result.stderr == ""
-        assert harness.calls == ["ARGV:--add-dir /"]
+        assert harness.calls == ["ARGV:"]
 
     def test_history_survives_separate_shells_and_greeter_reads(self, harness: Harness) -> None:
         """Fresh logins show unique agents in first-use order without rewriting history."""
@@ -907,7 +907,7 @@ class TestClaudeReadiness:
         )
         assert result.returncode == 0, result.stderr
         assert f"ANTHROPIC_BASE_URL={EXAMPLE_PROVIDER_UPSTREAM}" in result.stdout
-        assert harness.calls == ["ARGV:--add-dir /"]
+        assert harness.calls == ["ARGV:"]
 
     @pytest.mark.parametrize("provider", ["openrouter", "opper"])
     def test_unauthenticated_selection_is_refused_not_swapped(
@@ -962,7 +962,7 @@ class TestClaudeReadiness:
         assert result.returncode == 0, result.stderr
         assert "provider 'blablador' does not serve anthropic-messages" in result.stderr
         assert "using claude's default endpoint" in result.stderr
-        assert harness.calls == ["ARGV:--add-dir /"]
+        assert harness.calls == ["ARGV:"]
 
     def test_unserved_selection_without_a_default_refuses(self, harness: Harness) -> None:
         """Falling back onto an unauthenticated default is refused, naming that default."""
@@ -994,7 +994,7 @@ class TestClaudeReadiness:
         harness.stub("claude")
         result = harness.run("claude", env={_CLAUDE_HANDLE: None, **exposed})
         assert result.returncode == 0, result.stderr
-        assert harness.calls == ["ARGV:--add-dir /"]
+        assert harness.calls == ["ARGV:"]
 
 
 class TestClaudeAcpReadiness:
@@ -1161,7 +1161,7 @@ class TestClaudeUnroutedOAuth:
         assert _WAY_ROUND in harness.run("claude", env=task).stderr
         result = harness.run("claude", "--provider", _claude_default(), env=task)
         assert result.returncode == 0, result.stderr
-        assert harness.calls == ["ARGV:--add-dir /"]
+        assert harness.calls == ["ARGV:"]
 
     @pytest.mark.parametrize("value", [None, "", "0", "true"])
     def test_only_the_exported_value_turns_it_on(self, harness: Harness, value: str | None) -> None:
@@ -1172,7 +1172,7 @@ class TestClaudeUnroutedOAuth:
         task = {**_skipped_oauth_task(), CLAUDE_OAUTH_UNROUTED_ENV: value}
         result = harness.run("claude", env=task)
         assert result.returncode == 0, result.stderr
-        assert harness.calls == ["ARGV:--add-dir /"]
+        assert harness.calls == ["ARGV:"]
 
     def test_headless_launch_refuses_too(self, harness: Harness) -> None:
         """The --terok-timeout path refuses the same way (it lands in the task log)."""
@@ -1215,7 +1215,7 @@ class TestClaudeUnroutedOAuth:
         assert result.returncode == 0, result.stderr
         base = routed[f"TEROK_PROVIDER_{provider.upper()}_BASE_ANTHROPIC_MESSAGES"]
         assert f"ANTHROPIC_BASE_URL={base}" in result.stdout
-        assert harness.calls == ["ARGV:--add-dir /"]
+        assert harness.calls == ["ARGV:"]
 
     @pytest.mark.parametrize("flag", [CLAUDE_OAUTH_UNROUTED_ON, None], ids=["flagged", "unflagged"])
     @pytest.mark.parametrize(
@@ -1237,7 +1237,7 @@ class TestClaudeUnroutedOAuth:
         assert f"ANTHROPIC_BASE_URL={EXAMPLE_PROVIDER_UPSTREAM}" in result.stdout
         assert f"CLAUDE_CODE_OAUTH_TOKEN={_PHANTOM_TOKEN}" in result.stdout
         assert _UNROUTED_CAUSE not in result.stderr
-        assert harness.calls == ["ARGV:--add-dir /"]
+        assert harness.calls == ["ARGV:"]
 
     def test_an_unserved_selection_falls_back_into_the_refusal(self, harness: Harness) -> None:
         """A selection Claude cannot speak to (one aimed at another harness)
