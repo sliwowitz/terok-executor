@@ -30,7 +30,7 @@ import asyncio
 import logging
 from typing import Any, NoReturn
 
-from acp import CLIENT_METHODS, PROTOCOL_VERSION, RequestError, spawn_agent_process
+from acp import CLIENT_METHODS, PROTOCOL_VERSION, Client, RequestError, spawn_agent_process
 from acp.schema import ClientCapabilities
 
 from .model_options import find_model_option, model_ids_in_option
@@ -88,7 +88,7 @@ async def probe_agent_models(
     return tuple(model_ids_in_option(model_option))
 
 
-class _ProbeClient:
+class _ProbeClient(Client):
     """Minimal `acp.Client` impl for the probe handshake.
 
     The probe never triggers backend → client traffic in a healthy
