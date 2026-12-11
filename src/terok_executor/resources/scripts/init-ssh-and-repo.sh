@@ -292,9 +292,10 @@ if [[ -n "${REPO_ROOT:-}" && -n "${CODE_REPO:-}" ]]; then
     # .git exists and this is a new task (marker present).
     # Normal fast path when clone cache pre-populated the workspace.
     echo ">> new task — updating cached workspace to latest HEAD"
-    # Fetch origin only: the "external" remote is unreachable by design
-    # (gatekeeping blocks egress) and the "gate" remote is re-added with a
-    # fresh URL further down — ``--all`` would fetch both and fail.
+    # Fetch origin only: the "external" remote names the real upstream,
+    # which this fetch must not depend on (the task may hold no credentials
+    # for it), and the "gate" remote is re-added with a fresh URL further
+    # down — ``--all`` would fetch both.
     git -C "${REPO_ROOT}" fetch origin --prune
     TARGET_BRANCH="${GIT_BRANCH:-}"
 
@@ -343,9 +344,11 @@ if [[ -n "${REPO_ROOT:-}" && -n "${CODE_REPO:-}" ]]; then
   fi
 
   # In gatekeeping mode, optionally add an "external" remote pointing to the
-  # real upstream. This is informational only - the container cannot actually
-  # reach this URL. Useful for IDEs on the host side that want to know the
-  # canonical remote without having to track individual task clones.
+  # real upstream. This is informational only - nothing here fetches from it
+  # or pushes to it. It is no barrier either: a task that holds credentials
+  # for the upstream can reach this URL. Useful for IDEs on the host side
+  # that want to know the canonical remote without having to track
+  # individual task clones.
   if [[ -n "${EXTERNAL_REMOTE_URL:-}" ]]; then
     echo ">> adding 'external' remote: ${EXTERNAL_REMOTE_URL}"
     # Remove existing external remote if present (idempotent)
