@@ -147,6 +147,14 @@ class _ProbeClient:
         """Swallow — the probe never opened an elicitation to complete."""
         return None
 
+    async def mcp_message(self, *_: object, **__: object) -> NoReturn:
+        """Fast-fail — probe hosts no MCP server."""
+        _not_supported_during_probe(CLIENT_METHODS["mcp_message"])
+
+    async def auth_status_update(self, *_: object, **__: object) -> None:
+        """Swallow — the probe reads models, not the sign-in state."""
+        return None
+
     async def ext_method(self, _name: str, _payload: dict[str, Any]) -> NoReturn:
         """Fast-fail — probe doesn't carry extension surfaces."""
         _not_supported_during_probe("ext")

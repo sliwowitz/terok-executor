@@ -209,6 +209,12 @@ class TestProbeClient:
 
         asyncio.run(_ProbeClient().complete_elicitation(elicitation_id="e-1"))
 
+    def test_auth_status_update_swallowed(self) -> None:
+        """A wrapper reporting its sign-in state must not fail the model probe."""
+        from terok_executor.acp.probe import _ProbeClient
+
+        asyncio.run(_ProbeClient().auth_status_update(state="authenticated"))
+
     def test_on_connect_is_noop(self) -> None:
         """``on_connect`` is a protocol hook the probe doesn't use."""
         from terok_executor.acp.probe import _ProbeClient
@@ -226,6 +232,7 @@ class TestProbeClient:
             ("release_terminal", {}),
             ("wait_for_terminal_exit", {}),
             ("kill_terminal", {}),
+            ("mcp_message", {}),
             ("ext_method", {"_name": "x", "_payload": {}}),
         ],
     )

@@ -27,6 +27,7 @@ from acp.schema import (
     SessionConfigOptionSelect,
     SessionConfigSelectOption,
     SetSessionConfigOptionResponse,
+    SystemPrompt,
 )
 
 from terok_executor.acp import proxy as proxy_module
@@ -168,6 +169,14 @@ class _FakeBackend:
 
     async def ext_notification(self, name: str, params: dict[str, Any]) -> None:
         self.calls.append(("ext_notification", {"method": name, "params": params}))
+
+    def __getattr__(self, name: str) -> Any:
+        """Record any other typed call — the forward-only members SDK 1.x added."""
+
+        async def _record(**kw: Any) -> None:
+            self.calls.append((name, kw))
+
+        return _record
 
 
 def _patch_spawn(monkeypatch: pytest.MonkeyPatch, backend: _FakeBackend) -> None:
@@ -360,6 +369,34 @@ class TestBind:
         assert set_model_call["config_id"] == _BACKEND_MODEL_CONFIG_ID
         assert set_model_call["value"] == "opus-4.6"  # namespace stripped
         assert set_model_call["session_id"] == backend.session_id
+
+    def test_backend_hears_the_clients_capabilities_less_subagent_sessions(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A backend told of ``subagents`` exposes child sessions, and the proxy holds one session.
+
+        Every backend session id is rewritten to the proxy's own, so the
+        client would get a child's output as the parent's.  The rest of what
+        the client stated reaches the backend as it stands.
+        """
+        from acp.schema import ClientCapabilities, SubagentCapabilities
+
+        backend = _FakeBackend()
+        _patch_spawn(monkeypatch, backend)
+        proxy = _new_proxy(["claude:opus-4.6"])
+        stated = ClientCapabilities(terminal=True, subagents=SubagentCapabilities())
+
+        async def _drive() -> None:
+            await proxy.initialize(protocol_version=1, client_capabilities=stated)
+            await proxy.new_session(cwd="/x", mcp_servers=[])
+            await _pick_model(proxy, "claude:opus-4.6")
+
+        asyncio.run(_drive())
+
+        heard = backend.calls[0][1]["client_capabilities"]
+        assert heard.subagents is None
+        assert heard.terminal is True
+        assert stated.subagents is not None  # the client's own statement is left as it was
 
     def test_backend_without_model_selector_binds_anyway(
         self, monkeypatch: pytest.MonkeyPatch
@@ -839,6 +876,14 @@ class _RecordingClient:
         self.calls.append(("complete_elicitation", kw))
         return None
 
+    async def mcp_message(self, **kw: Any) -> Any:
+        self.calls.append(("mcp_message", kw))
+        return None
+
+    async def auth_status_update(self, **kw: Any) -> None:
+        self.calls.append(("auth_status_update", kw))
+        return None
+
 
 def _bound_proxy(
     monkeypatch: pytest.MonkeyPatch,
@@ -896,7 +941,10 @@ class TestPostBindAgentForwarders:
         # is no longer part of the request.
         proxy, backend, _ = _bound_proxy(monkeypatch)
         asyncio.run(proxy.list_sessions(cursor="abc"))
-        assert backend.calls[-1] == ("list_sessions", {"cursor": "abc", "cwd": None})
+        assert backend.calls[-1] == (
+            "list_sessions",
+            {"cursor": "abc", "cwd": None, "archived": None},
+        )
 
     def test_fork_session_forwards(self, monkeypatch: pytest.MonkeyPatch) -> None:
         proxy, backend, _ = _bound_proxy(monkeypatch)
@@ -954,6 +1002,186 @@ class TestPostBindAgentForwarders:
         proxy, backend, _ = _bound_proxy(monkeypatch)
         asyncio.run(proxy.prompt(prompt=[], session_id=CLIENT_SESSION_ID, message_id="m1"))
         assert "message_id" not in backend.calls[-1][1]
+
+
+_SESSION_SCOPED_1X = ("delete_session", "archive_session", "unarchive_session", "session_status")
+"""The Agent members SDK 1.x added that take a session id and nothing else."""
+
+_SESSION_LESS_1X: tuple[tuple[str, dict[str, Any]], ...] = (
+    ("auth_status", {}),
+    ("logout", {}),
+    ("list_providers", {}),
+    ("disable_provider", {"provider_id": "local"}),
+    (
+        "set_provider",
+        {
+            "provider_id": "local",
+            "api_type": "openai",
+            "base_url": "https://llm.example/v1",
+            "headers": {"x-team": "a"},
+        },
+    ),
+)
+"""The Agent members SDK 1.x added that name no session, each with the arguments it forwards."""
+
+_SYSTEM_PROMPT = SystemPrompt(mode="append", content=[])
+"""A system prompt as a client may send it with a session-opening request."""
+
+
+class TestSdk1AgentForwarders:
+    """The Agent members SDK 1.x added forward to the backend like their older siblings."""
+
+    @pytest.mark.parametrize("method", _SESSION_SCOPED_1X)
+    def test_session_scoped_method_forwards_with_translated_session(
+        self, monkeypatch: pytest.MonkeyPatch, method: str
+    ) -> None:
+        proxy, backend, _ = _bound_proxy(monkeypatch)
+        asyncio.run(getattr(proxy, method)(session_id=CLIENT_SESSION_ID))
+        assert backend.calls[-1] == (method, {"session_id": backend.session_id})
+
+    def test_set_session_title_forwards_the_title(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        proxy, backend, _ = _bound_proxy(monkeypatch)
+        asyncio.run(proxy.set_session_title(session_id=CLIENT_SESSION_ID, title="Refactor"))
+        assert backend.calls[-1] == (
+            "set_session_title",
+            {"session_id": backend.session_id, "title": "Refactor"},
+        )
+
+    @pytest.mark.parametrize("method", [*_SESSION_SCOPED_1X, "set_session_title"])
+    def test_session_scoped_method_rejects_an_unknown_session(
+        self, monkeypatch: pytest.MonkeyPatch, method: str
+    ) -> None:
+        """A stale id never reaches the backend, where it would act on the bound session."""
+        proxy, backend, _ = _bound_proxy(monkeypatch)
+        extra = {"title": "Refactor"} if method == "set_session_title" else {}
+        call = getattr(proxy, method)(session_id="stale", **extra)
+        with pytest.raises(RequestError) as exc:
+            asyncio.run(call)
+        assert exc.value.code == _JSONRPC_INVALID_REQUEST
+        assert backend.calls == []
+
+    @pytest.mark.parametrize(
+        ("client_session", "forwarded"),
+        [
+            pytest.param(CLIENT_SESSION_ID, "be-1", id="session-translated"),
+            pytest.param(None, None, id="no-session-stays-none"),
+        ],
+    )
+    def test_session_options_forwards(
+        self, monkeypatch: pytest.MonkeyPatch, client_session: str | None, forwarded: str | None
+    ) -> None:
+        proxy, backend, _ = _bound_proxy(monkeypatch)
+        asyncio.run(
+            proxy.session_options(
+                cwd="/x", additional_directories=["/y"], session_id=client_session
+            )
+        )
+        assert backend.calls[-1] == (
+            "session_options",
+            {"cwd": "/x", "additional_directories": ["/y"], "session_id": forwarded},
+        )
+
+    def test_session_options_rejects_an_unknown_session(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        proxy, backend, _ = _bound_proxy(monkeypatch)
+        call = proxy.session_options(cwd="/x", session_id="stale")
+        with pytest.raises(RequestError) as exc:
+            asyncio.run(call)
+        assert exc.value.code == _JSONRPC_INVALID_REQUEST
+        assert backend.calls == []
+
+    @pytest.mark.parametrize(
+        ("method", "arguments"), _SESSION_LESS_1X, ids=[name for name, _ in _SESSION_LESS_1X]
+    )
+    def test_session_less_method_forwards_its_arguments(
+        self, monkeypatch: pytest.MonkeyPatch, method: str, arguments: dict[str, Any]
+    ) -> None:
+        proxy, backend, _ = _bound_proxy(monkeypatch)
+        asyncio.run(getattr(proxy, method)(**arguments))
+        assert backend.calls[-1] == (method, arguments)
+
+    @pytest.mark.parametrize(
+        ("method", "arguments"), _SESSION_LESS_1X, ids=[name for name, _ in _SESSION_LESS_1X]
+    )
+    def test_session_less_method_pre_bind_is_rejected(
+        self, method: str, arguments: dict[str, Any]
+    ) -> None:
+        """No backend exists before a model is picked, so there is nothing to ask."""
+        proxy = _new_proxy(["claude:opus-4.6"])
+        call = getattr(proxy, method)(**arguments)
+        with pytest.raises(RequestError) as exc:
+            asyncio.run(call)
+        assert exc.value.code == _JSONRPC_INVALID_REQUEST
+
+    def test_notify_mcp_forwards_when_bound(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        proxy, backend, _ = _bound_proxy(monkeypatch)
+        frame = {"server_id": "srv", "request_id": "r1", "method": "ping", "params": {"n": 1}}
+        asyncio.run(proxy.notify_mcp(**frame))
+        assert backend.calls[-1] == ("notify_mcp", frame)
+
+    def test_notify_mcp_silent_pre_bind(self) -> None:
+        """A notification has no reply to carry an error, so pre-bind it is dropped."""
+        proxy = _new_proxy(["claude:opus-4.6"])
+        asyncio.run(proxy.notify_mcp(server_id="srv", request_id="r1", method="ping"))
+        assert proxy._backend is None
+
+
+class TestSdk1SessionOpeningParameters:
+    """The parameters SDK 1.x added to the session-opening requests."""
+
+    @pytest.mark.parametrize("method", ["load_session", "fork_session", "resume_session"])
+    def test_forwarder_passes_them_through(
+        self, monkeypatch: pytest.MonkeyPatch, method: str
+    ) -> None:
+        """A pure forwarder drops nothing: the backend decides what it supports."""
+        proxy, backend, _ = _bound_proxy(monkeypatch)
+        asyncio.run(
+            getattr(proxy, method)(
+                cwd="/x",
+                session_id=CLIENT_SESSION_ID,
+                mcp_servers=[],
+                system_prompt=_SYSTEM_PROMPT,
+                config_options=[],
+            )
+        )
+        name, forwarded = backend.calls[-1]
+        assert name == method
+        assert forwarded["system_prompt"] is _SYSTEM_PROMPT
+        assert forwarded["config_options"] == []
+        assert forwarded["session_id"] == backend.session_id
+
+    def test_fork_session_forwards_the_cursor(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        proxy, backend, _ = _bound_proxy(monkeypatch)
+        asyncio.run(proxy.fork_session(cwd="/x", session_id=CLIENT_SESSION_ID, cursor_id="c7"))
+        assert backend.calls[-1][1]["cursor_id"] == "c7"
+
+    def test_list_sessions_forwards_the_archive_filter(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        proxy, backend, _ = _bound_proxy(monkeypatch)
+        asyncio.run(proxy.list_sessions(archived="only"))
+        assert backend.calls[-1][1]["archived"] == "only"
+
+    def test_new_session_discards_what_the_proxy_advertises_no_capability_for(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Neither reaches the backend's ``session/new`` at bind: it never asked for them."""
+        backend = _FakeBackend()
+        _patch_spawn(monkeypatch, backend)
+        proxy = _new_proxy(["claude:opus-4.6"])
+
+        async def _open_and_bind() -> None:
+            await proxy.initialize(protocol_version=1)
+            await proxy.new_session(
+                cwd="/x", mcp_servers=[], system_prompt=_SYSTEM_PROMPT, config_options=[]
+            )
+            await _pick_model(proxy, "claude:opus-4.6")
+
+        asyncio.run(_open_and_bind())
+        replayed = next(kw for name, kw in backend.calls if name == "new_session")
+        assert "system_prompt" not in replayed
+        assert "config_options" not in replayed
 
 
 class TestClientSideForwarders:
@@ -1063,3 +1291,49 @@ class TestElicitationForwarding:
         proxy, _backend, client = _bound_proxy(monkeypatch)
         asyncio.run(proxy.complete_elicitation(elicitation_id="e-1"))
         assert client.calls[-1] == ("complete_elicitation", {"elicitation_id": "e-1"})
+
+
+class TestSdk1ClientForwarders:
+    """The Client members SDK 1.x added forward to the connected client."""
+
+    @pytest.mark.parametrize(
+        ("backend_session", "forwarded"),
+        [
+            pytest.param("be-1", CLIENT_SESSION_ID, id="session-rewritten"),
+            pytest.param(None, None, id="no-session-stays-none"),
+        ],
+    )
+    def test_mcp_message_forwards(
+        self, monkeypatch: pytest.MonkeyPatch, backend_session: str | None, forwarded: str | None
+    ) -> None:
+        """The backend's session id never leaks to the client — same rule as every other frame."""
+        proxy, _backend, client = _bound_proxy(monkeypatch)
+        asyncio.run(
+            proxy.mcp_message(
+                server_id="srv",
+                request_id="r1",
+                method="tools/list",
+                params={"n": 1},
+                session_id=backend_session,
+                tool_call_id="t1",
+            )
+        )
+        assert client.calls[-1] == (
+            "mcp_message",
+            {
+                "server_id": "srv",
+                "request_id": "r1",
+                "method": "tools/list",
+                "params": {"n": 1},
+                "session_id": forwarded,
+                "tool_call_id": "t1",
+            },
+        )
+
+    def test_auth_status_update_forwards(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        proxy, _backend, client = _bound_proxy(monkeypatch)
+        asyncio.run(proxy.auth_status_update(state="authenticated", accounts=None))
+        assert client.calls[-1] == (
+            "auth_status_update",
+            {"state": "authenticated", "accounts": None},
+        )
