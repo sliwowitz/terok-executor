@@ -780,6 +780,7 @@ class TestLaunchPrepared:
             task_dir=tmp_path,
             gpus="nvidia,amd",
             memory="4g",
+            shm_size="512m",
             cpus="2.0",
             caps=["perfmon"],
             unrestricted=False,
@@ -795,6 +796,7 @@ class TestLaunchPrepared:
         assert spec.task_dir == tmp_path
         assert spec.gpus == (("nvidia", None), ("amd", None))
         assert spec.memory == "4g"
+        assert spec.shm_size == "512m"
         assert spec.cpus == "2.0"
         assert spec.caps == ("perfmon",)
         assert spec.unrestricted is False

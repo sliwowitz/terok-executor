@@ -463,6 +463,7 @@ class AgentRunner:
         wayland: WaylandMode = WaylandMode.NONE,
         gpu: bool | None = None,
         memory: str | None = None,
+        shm_size: str | None = None,
         cpus: str | None = None,
         caps: Sequence[str] | None = None,
         ephemeral: bool = False,
@@ -515,6 +516,7 @@ class AgentRunner:
                 Emits a ``DeprecationWarning``; an explicit *gpus*
                 wins.  Will be removed in terok-executor 0.6.0.
             memory: Podman ``--memory`` value (``"4g"`` etc.); ``None`` = unlimited.
+            shm_size: Size of ``/dev/shm`` (e.g. ``"512m"``); ``None`` keeps Podman's default.
             cpus: Podman ``--cpus`` value (``"2.0"`` etc.); ``None`` = unlimited.
             caps: Linux capabilities to grant (``--cap-add``); every
                 entry must be on
@@ -742,6 +744,7 @@ class AgentRunner:
             gpus=spec_gpus,
             wayland=wayland,
             memory=memory,
+            shm_size=shm_size,
             cpus=cpus,
             caps=tuple(caps or ()),
             extra_args=tuple(extra_args or ()),
