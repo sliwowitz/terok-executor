@@ -55,13 +55,15 @@ def seed_workspace_from_clone_cache(
         with tempfile.TemporaryDirectory(prefix=".terok-seed-", dir=workspace_path.parent) as tmp:
             staged = Path(tmp)
             _copy_tree(cache_dir, staged)
+            # Archive copies inherit the cache mode. Restrict access before
+            # writing a per-task credential into the staged origin.
+            staged.chmod(0o700)
             if not (staged / ".git").is_dir():
                 return False
             if branch:
                 _staged_git(staged, "switch", "--", branch)
             if origin_url:
                 _staged_git(staged, "remote", "set-url", "--", "origin", origin_url)
-            staged.chmod(0o700)
             # rename(2) refuses to replace a nonempty directory, even if a
             # writer raced the cache copy. Never clean up the destination.
             staged.replace(workspace_path)
@@ -103,9 +105,10 @@ def _copy_tree(src: Path, dst: Path) -> None:
 
 
 def _staged_git(staged: Path, *args: str) -> None:
-    """Prepare a private host cache copy without invoking checkout hooks."""
+    """Keep caller repository overrides and checkout hooks out of the private copy."""
     subprocess.run(  # nosec B603 - resolved git, no shell, user values follow --
         [require_host_tool("git"), "-C", str(staged), "-c", f"core.hooksPath={os.devnull}", *args],
+        env={key: value for key, value in os.environ.items() if not key.startswith("GIT_")},
         check=True,
         capture_output=True,
         timeout=30,

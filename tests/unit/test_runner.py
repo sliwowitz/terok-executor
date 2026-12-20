@@ -424,7 +424,7 @@ class TestAgentRunner:
         spec = sandbox.run.call_args[0][0]
         cmd_str = " ".join(spec.command)
         assert "init-ssh-and-repo.sh" in cmd_str
-        assert "__CLI_READY__" in cmd_str
+        assert "init-ssh-and-repo.sh && echo __CLI_READY__ && tail" in cmd_str
 
     def test_direct_credential_keys_by_default_provider(self) -> None:
         """A tool with a default provider loads its credential by the provider key."""

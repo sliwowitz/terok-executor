@@ -211,26 +211,66 @@ def test_failed_clone_cannot_clean_concurrent_writes(tmp_path, script_env, branc
 
 
 def test_publish_never_overwrites_a_file_created_after_the_empty_check(tmp_path, script_env):
-    """Interleave a host write with the first move of a successful checkout."""
+    """A collision after one move blocks readiness, even across recreation."""
     workspace, source = tmp_path / "workspace", tmp_path / "source"
     workspace.mkdir()
     _make_source_repo(source)
+    (source / "aaa").write_text("first")
+    _git("add", "aaa", cwd=source)
+    _git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", "first", cwd=source)
     move = tmp_path / "stub-bin" / "mv"
     move.write_text('#!/bin/sh\necho keep > "$REPO_ROOT/file.txt"\nexec "$REAL_MV" "$@"\n')
     move.chmod(0o700)
-    result = _run_script(
-        {
-            **script_env,
-            "REPO_ROOT": str(workspace),
-            "CODE_REPO": source.as_uri(),
-            "TEROK_INITIAL_CLONE": "1",
-            "REAL_MV": shutil.which("mv"),
-        }
-    )
-    assert result.returncode == 0
+    env = {
+        **script_env,
+        "REPO_ROOT": str(workspace),
+        "CODE_REPO": source.as_uri(),
+        "TEROK_INITIAL_CLONE": "1",
+        "REAL_MV": shutil.which("mv"),
+    }
+    result = _run_script(env)
+    assert result.returncode != 0
+    assert ">> init complete" not in result.stdout
     assert "could not finish publishing" in result.stderr
+    assert (workspace / "aaa").read_text() == "first"
+    for retry in (
+        env,
+        {**script_env, "HOME": str(tmp_path / "new-home"), "REPO_ROOT": str(workspace)},
+    ):
+        result = _run_script(retry)
+        assert result.returncode != 0
+        assert "incomplete checkout" in result.stderr
+        assert ">> init complete" not in result.stdout
     assert (workspace / "file.txt").read_text() == "keep\n"
     assert not (workspace / ".git").exists()
+
+
+@pytest.mark.parametrize("failure", ["included-push", "included-fetch", "locked"])
+def test_unrepairable_managed_remote_blocks_readiness(tmp_path, script_env, failure):
+    """Local overrides cannot neutralize an additional destination from an include."""
+    source, workspace = tmp_path / "source", tmp_path / "workspace"
+    _make_source_repo(source)
+    url = source.as_uri()
+    _git("clone", url, workspace)
+    stale = (tmp_path / "stale").as_uri()
+    _git("remote", "add", "gate", url, cwd=workspace)
+    if failure == "locked":
+        _git("remote", "set-url", "origin", stale, cwd=workspace)
+        (workspace / ".git" / "config.lock").touch()
+        name = "origin"
+    else:
+        name = "gate"
+        include = tmp_path / "included"
+        key = "pushurl" if failure == "included-push" else "url"
+        _git("config", "--file", include, f"remote.{name}.{key}", stale)
+        _git("config", "--local", "include.path", include, cwd=workspace)
+    result = _run_script(
+        {**script_env, "REPO_ROOT": str(workspace), "CODE_REPO": url, "GATE_REMOTE_URL": url}
+    )
+    assert result.returncode != 0
+    assert f"cannot verify {name}" in result.stderr
+    assert ">> init complete" not in result.stdout
+    assert (workspace / "file.txt").read_text() == "v1\n"
 
 
 @pytest.mark.parametrize("name", ["gate", "external", "origin"])
@@ -327,20 +367,29 @@ def test_recreate_does_not_clone_even_without_git(tmp_path, script_env, empty):
         assert (workspace / "notes").read_text() == "keep"
 
 
-def test_seed_selects_branch_before_publishing(tmp_path):
-    """Branch selection and remote setup happen on the private staging tree."""
+def test_seed_selects_branch_before_publishing(tmp_path, monkeypatch):
+    """Caller Git overrides must not redirect either staged operation."""
     upstream, cache, workspace = tmp_path / "source", tmp_path / "cache", tmp_path / "workspace"
     _make_source_repo(upstream)
     _git("branch", "feature", cwd=upstream)
     _git("clone", upstream, cache / "project")
     workspace.mkdir()
-    assert seed_workspace_from_clone_cache(
-        workspace,
-        "project",
-        branch="feature",
-        origin_url=upstream.as_uri(),
-        cfg=SimpleNamespace(clone_cache_base_path=cache),
-    )
+    _git("remote", "add", "origin", cache.as_uri(), cwd=upstream)
+    with monkeypatch.context() as caller:
+        caller.setenv("GIT_DIR", str(upstream / ".git"))
+        caller.setenv("GIT_WORK_TREE", str(upstream))
+        caller.setenv("GIT_COMMON_DIR", str(upstream / ".git"))
+        caller.setenv("GIT_INDEX_FILE", str(upstream / ".git" / "index"))
+        caller.setenv("GIT_OBJECT_DIRECTORY", str(upstream / ".git" / "objects"))
+        assert seed_workspace_from_clone_cache(
+            workspace,
+            "project",
+            branch="feature",
+            origin_url=upstream.as_uri(),
+            cfg=SimpleNamespace(clone_cache_base_path=cache),
+        )
+    assert _git("branch", "--show-current", cwd=upstream) == "main"
+    assert _git("remote", "get-url", "origin", cwd=upstream) == cache.as_uri()
     assert _git("branch", "--show-current", cwd=workspace) == "feature"
     assert _git("remote", "get-url", "origin", cwd=workspace) == upstream.as_uri()
     assert _git("branch", "--show-current", cwd=cache / "project") == "main"

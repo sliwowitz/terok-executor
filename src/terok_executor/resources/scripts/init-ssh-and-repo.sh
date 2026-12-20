@@ -167,7 +167,8 @@ initial_clone() {
     echo ">> WARNING: incomplete submodules: $(redact_url "${error}")" >&2
   fi
   if ! publish_checkout "${checkout}"; then
-    echo ">> WARNING: could not finish publishing checkout; remaining files in ${checkout}" >&2
+    echo ">> ERROR: could not finish publishing checkout; inspect ${REPO_ROOT} and ${checkout} before retrying" >&2
+    return 1
   fi
 }
 
@@ -196,27 +197,30 @@ prepare_checkout() {
 }
 
 # Preserve the mount itself. Check for intervening writes, then refuse
-# collisions on each move as well. Publish .git last, never over a peer.
+# collisions on each move as well. A mount can't be replaced atomically.
+# Leave an interlock across interrupts and container replacement until
+# .git is in place. Its presence can only block startup, never grant a clone.
 publish_checkout() (
   local checkout="$1" entry
   shopt -s dotglob nullglob
   [[ -z "$(find "${REPO_ROOT}" -mindepth 1 -maxdepth 1 -print -quit)" ]] || return 1
+  mkdir -- "${publication_lock}" || return 1
   for entry in "${checkout}"/*; do
     [[ "${entry}" == "${checkout}/.git" ]] && continue
     mv -nT -- "${entry}" "${REPO_ROOT}/${entry##*/}" || return 1
     [[ ! -e "${entry}" && ! -L "${entry}" ]] || return 1
   done
-  mv -nT -- "${checkout}/.git" "${REPO_ROOT}/.git" && rmdir -- "${checkout}"
+  mv -nT -- "${checkout}/.git" "${REPO_ROOT}/.git" || return 1
+  rmdir -- "${checkout}" && rmdir -- "${publication_lock}"
 )
 
 # Change routing, never the checkout. Removing and re-adding a remote
 # would also discard its remote-tracking refs.
 configure_remote() {
   local name="$1" url="$2" current
-  [[ -n "${url}" ]] || return 0
   if current=$(git -C "${REPO_ROOT}" remote get-url --all "${name}" 2>/dev/null); then
     if [[ "${current}" != "${url}" ]]; then
-      echo ">> fixing ${name} remote (was: $(redact_url "${current}"))"
+      echo ">> fixing ${name} remote"
       git -C "${REPO_ROOT}" config --local --replace-all "remote.${name}.url" "${url}" || return 1
     fi
     if [[ "$(git -C "${REPO_ROOT}" remote get-url --push --all "${name}")" != "${url}" ]]; then
@@ -225,18 +229,36 @@ configure_remote() {
   else
     git -C "${REPO_ROOT}" remote add "${name}" "${url}" || return 1
   fi
+  # Includes and URL rewrites can survive a successful local config edit.
+  current=$(git -C "${REPO_ROOT}" remote get-url --all "${name}") || return 1
+  [[ "${current}" == "${url}" ]] || return 1
+  current=$(git -C "${REPO_ROOT}" remote get-url --push --all "${name}") || return 1
+  [[ "${current}" == "${url}" ]]
 }
+
+require_remote() {
+  [[ -n "$2" ]] || return 0
+  if ! configure_remote "$1" "$2" 2>/dev/null; then
+    echo ">> ERROR: cannot verify $1 fetch and push destinations; check Git configuration and includes" >&2
+    return 1
+  fi
+}
+
+publication_lock="${REPO_ROOT:-}/.terok-checkout-incomplete"
+if [[ -n "${REPO_ROOT:-}" && -d "${publication_lock}" ]]; then
+  echo ">> ERROR: incomplete checkout; inspect ${REPO_ROOT} and ${HOME}/.terok-clone-attempted/checkout, then rmdir ${publication_lock} after repair" >&2
+  exit 1
+fi
 
 if [[ -n "${REPO_ROOT:-}" && -n "${CODE_REPO:-}" ]]; then
   echo ">> syncing repo $(redact_url "${CODE_REPO}") -> ${REPO_ROOT}"
   initial_clone
   if [[ -d "${REPO_ROOT}/.git" ]]; then
     git config --global --add safe.directory "${REPO_ROOT}" || true
-    configure_remote external "${EXTERNAL_REMOTE_URL:-}" || echo ">> WARNING: cannot configure external" >&2
-    configure_remote gate "${GATE_REMOTE_URL:-}" || echo ">> WARNING: cannot configure gate" >&2
-    if ! configure_remote origin "${CODE_REPO}"; then
-      echo ">> WARNING: cannot configure origin; skipping fetch" >&2
-    elif ! fetch_error=$(git -C "${REPO_ROOT}" fetch origin 2>&1); then
+    require_remote external "${EXTERNAL_REMOTE_URL:-}"
+    require_remote gate "${GATE_REMOTE_URL:-}"
+    require_remote origin "${CODE_REPO}"
+    if ! fetch_error=$(git -C "${REPO_ROOT}" fetch origin 2>&1); then
       echo ">> WARNING: fetch failed; keeping workspace: $(redact_url "${fetch_error}")" >&2
     fi
   fi

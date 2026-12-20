@@ -146,6 +146,19 @@ starts update managed remotes and fetch without switching branches or cleaning
 the checkout. An unreachable remote emits a warning, not a startup failure.
 Startup readiness does not guarantee a checkout, even for headless commands.
 
+Two local failures **do** block startup:
+
+- Publishing a private clone into a mount takes multiple moves. Until the last
+  move succeeds, an empty `.terok-checkout-incomplete` directory in the mount
+  prevents startup, including after recreation. Inspect both the workspace and
+  the original container's `~/.terok-clone-attempted/checkout` before replacing
+  that container. Reconcile the files manually, then remove the empty directory
+  with `rmdir`. This never grants another clone.
+- Each managed remote must have exactly the requested fetch and push
+  destination. If local config cannot be updated, or a Git include or URL
+  rewrite leaves another destination active, fix the configuration before
+  retrying. Startup never edits included files.
+
 ### Upgrade requirements
 
 Rebuild the agent and project images and recreate retained task containers.
