@@ -178,7 +178,8 @@ def test_offline_initial_clone_is_not_replayed(tmp_path, script_env):
         "GIT_BRANCH": "main",
     }
     result = _run_script(env)
-    assert result.returncode == 0 and ">> init complete" in result.stdout
+    assert result.returncode == 0
+    assert ">> init complete" in result.stdout
     assert "WARNING" in result.stderr
     _make_source_repo(upstream)
     assert _run_script(env).returncode == 0
@@ -253,6 +254,7 @@ def test_failed_fetch_does_not_prevent_readiness_or_change_branch(tmp_path, scri
     offline = (tmp_path / "offline").as_uri()
     _git("remote", "add", "origin", offline, cwd=workspace)
     result = _run_script({**script_env, "REPO_ROOT": str(workspace), "CODE_REPO": offline})
-    assert result.returncode == 0 and ">> init complete" in result.stdout
+    assert result.returncode == 0
+    assert ">> init complete" in result.stdout
     assert "WARNING: fetch failed" in result.stderr
     assert (workspace / "notes").read_text() == "keep"

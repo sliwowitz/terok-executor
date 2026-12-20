@@ -58,21 +58,16 @@ def seed_workspace_from_clone_cache(
             if not (staged / ".git").is_dir():
                 return False
             if branch:
-                subprocess.run(
-                    [require_host_tool("git"), "-C", str(staged), "switch", "--", branch],
-                    check=True,
-                    capture_output=True,
-                    timeout=30,
-                )
+                _staged_git(staged, "switch", "--", branch)
             if origin_url:
-                _rewrite_origin(staged, origin_url)
+                _staged_git(staged, "remote", "set-url", "--", "origin", origin_url)
             staged.chmod(0o700)
             # rename(2) refuses to replace a nonempty directory, even if a
             # writer raced the cache copy. Never clean up the destination.
             staged.replace(workspace_path)
     except UnsafePathError:
         raise
-    except (OSError, shutil.Error, subprocess.SubprocessError) as exc:
+    except (OSError, subprocess.SubprocessError) as exc:
         _logger.warning("Clone cache seed failed (%s); keeping workspace", type(exc).__name__)
         return False
     return True
@@ -107,11 +102,11 @@ def _copy_tree(src: Path, dst: Path) -> None:
         shutil.copytree(src, dst, symlinks=True, dirs_exist_ok=True)
 
 
-def _rewrite_origin(staged: Path, url: str) -> None:
-    """Replace the cache's local origin before publishing the checkout."""
-    subprocess.run(
-        [require_host_tool("git"), "-C", str(staged), "remote", "set-url", "origin", url],
+def _staged_git(staged: Path, *args: str) -> None:
+    """Prepare a private host cache copy without invoking checkout hooks."""
+    subprocess.run(  # nosec B603 - resolved git, no shell, user values follow --
+        [require_host_tool("git"), "-C", str(staged), "-c", f"core.hooksPath={os.devnull}", *args],
         check=True,
         capture_output=True,
-        timeout=10,
+        timeout=30,
     )

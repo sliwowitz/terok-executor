@@ -93,6 +93,17 @@ class TestProvisionWorkspace:
         assert provision.code_repo == "https://github.com/user/repo.git"
         assert provision.gate_token is None
 
+    def test_mounted_seed_receives_requested_branch_and_origin(self, tmp_path: Path) -> None:
+        """A cached checkout needs the same branch and origin as a fresh clone."""
+        runner = AgentRunner(sandbox=_mock_sandbox())
+        with patch("terok_executor.container.cache.seed_workspace_from_clone_cache") as seed:
+            provision = runner._provision_workspace(
+                workspace=tmp_path, repo=tmp_path.as_uri(), gate=False, branch="feature"
+            )
+        seed.assert_called_once()
+        assert seed.call_args.kwargs["branch"] == "feature"
+        assert seed.call_args.kwargs["origin_url"] == provision.code_repo
+
 
 class TestTaskId:
     """Verify task ID generation."""
@@ -764,6 +775,26 @@ class TestLaunchPrepared:
         assert cname == "terok-demo"
         sandbox.run.assert_called_once()
         assert sandbox.run.call_args.args[0].wayland == wayland
+
+    def test_rejects_unsafe_repo_image_even_without_task_inputs(self, tmp_path: Path) -> None:
+        """A sidecar with a repo must never run the old destructive init script."""
+        from terok_executor.container.build import BuildError
+
+        sandbox = _mock_sandbox()
+        sandbox.runtime.image.return_value.inspect.return_value = ImageInspection(
+            id="old-image", labels={INPUTS_PROTOCOL_LABEL: "1"}
+        )
+        with pytest.raises(BuildError, match="safe workspace initialization"):
+            AgentRunner(sandbox=sandbox).launch_prepared(
+                broker_context=BrokerContext("project", "task", "default"),
+                env={"CODE_REPO": tmp_path.as_uri()},
+                volumes=[],
+                image="sidecar:old",
+                command=["bash"],
+                name="sidecar",
+                task_dir=tmp_path,
+            )
+        sandbox.run.assert_not_called()
 
     def test_builds_runspec_from_args(self, tmp_path: Path) -> None:
         """Each kwarg maps to the matching RunSpec field."""

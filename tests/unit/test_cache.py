@@ -82,7 +82,7 @@ class TestSeedWorkspaceFromCloneCache:
 
         with (
             patch("terok_executor.container.cache._copy_tree") as mock_copy,
-            patch("terok_executor.container.cache._rewrite_origin") as mock_rewrite,
+            patch("terok_executor.container.cache._staged_git") as staged_git,
         ):
             # Simulate _copy_tree creating .git in workspace
             def fake_copy(src, dst):
@@ -97,8 +97,26 @@ class TestSeedWorkspaceFromCloneCache:
         mock_copy.assert_called_once()
         staged = mock_copy.call_args.args[1]
         assert staged != ws
-        mock_rewrite.assert_called_once_with(staged, "git@github.com:org/repo.git")
+        staged_git.assert_called_once_with(
+            staged, "remote", "set-url", "--", "origin", "git@github.com:org/repo.git"
+        )
         assert (ws / ".git").is_dir()
+
+    def test_incomplete_cache_copy_is_not_published(self, tmp_path: Path) -> None:
+        """A missing .git in staging must not turn a partial checkout into a seed."""
+        cache = tmp_path / "cache"
+        (cache / "project" / ".git").mkdir(parents=True)
+        workspace = tmp_path / "workspace"
+        workspace.mkdir()
+
+        def copy_without_git(src, staged):
+            (staged / "partial").touch()
+
+        with patch("terok_executor.container.cache._copy_tree", side_effect=copy_without_git):
+            assert not seed_workspace_from_clone_cache(
+                workspace, "project", cfg=SimpleNamespace(clone_cache_base_path=cache)
+            )
+        assert not list(workspace.iterdir())
 
     def test_skips_when_git_exists(self, tmp_path: Path) -> None:
         ws = tmp_path / "workspace"

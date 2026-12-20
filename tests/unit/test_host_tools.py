@@ -40,7 +40,9 @@ from terok_executor.preflight import Preflight
         pytest.param("podman", lambda _: commands._remove_images("fedora:44"), id="remove-images"),
         pytest.param("git", lambda _: commands._resolve_host_git_identity(), id="git-identity"),
         pytest.param("cp", lambda p: cache._copy_tree(p / "source", p / "dest"), id="copy-cache"),
-        pytest.param("git", lambda p: cache._rewrite_origin(p, "test:repo"), id="cache-origin"),
+        pytest.param(
+            "git", lambda p: cache._staged_git(p, "switch", "--", "main"), id="cache-branch"
+        ),
         pytest.param("podman", lambda _: AgentRunner().wait_for_exit("test"), id="wait"),
         pytest.param("podman", lambda _: AgentRunner().logs("test"), id="logs"),
         pytest.param(
