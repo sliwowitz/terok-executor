@@ -198,20 +198,20 @@ prepare_checkout() {
 
 # Preserve the mount itself. Check for intervening writes, then refuse
 # collisions on each move as well. A mount can't be replaced atomically.
-# Leave an interlock across interrupts and container replacement until
-# .git is in place. Its presence can only block startup, never grant a clone.
+# Keep the interlock inside Git metadata, out of the tracked namespace.
+# It can only block startup, never grant a clone. Publish metadata last.
 publish_checkout() (
   local checkout="$1" entry
   shopt -s dotglob nullglob
   [[ -z "$(find "${REPO_ROOT}" -mindepth 1 -maxdepth 1 -print -quit)" ]] || return 1
+  mkdir -- "${REPO_ROOT}/.git" || return 1
   mkdir -- "${publication_lock}" || return 1
-  for entry in "${checkout}"/*; do
+  for entry in "${checkout}"/* "${checkout}/.git"/*; do
     [[ "${entry}" == "${checkout}/.git" ]] && continue
-    mv -nT -- "${entry}" "${REPO_ROOT}/${entry##*/}" || return 1
+    mv -nT -- "${entry}" "${REPO_ROOT}/${entry#"${checkout}"/}" || return 1
     [[ ! -e "${entry}" && ! -L "${entry}" ]] || return 1
   done
-  mv -nT -- "${checkout}/.git" "${REPO_ROOT}/.git" || return 1
-  rmdir -- "${checkout}" && rmdir -- "${publication_lock}"
+  rmdir -- "${checkout}/.git" "${checkout}" && rmdir -- "${publication_lock}"
 )
 
 # Change routing, never the checkout. Removing and re-adding a remote
@@ -244,7 +244,7 @@ require_remote() {
   fi
 }
 
-publication_lock="${REPO_ROOT:-}/.terok-checkout-incomplete"
+publication_lock="${REPO_ROOT:-}/.git/terok-checkout-incomplete"
 if [[ -n "${REPO_ROOT:-}" && -d "${publication_lock}" ]]; then
   echo ">> ERROR: incomplete checkout; inspect ${REPO_ROOT} and ${HOME}/.terok-clone-attempted/checkout, then rmdir ${publication_lock} after repair" >&2
   exit 1
@@ -258,7 +258,10 @@ if [[ -n "${REPO_ROOT:-}" && -n "${CODE_REPO:-}" ]]; then
     require_remote external "${EXTERNAL_REMOTE_URL:-}"
     require_remote gate "${GATE_REMOTE_URL:-}"
     require_remote origin "${CODE_REPO}"
-    if ! fetch_error=$(git -C "${REPO_ROOT}" fetch origin 2>&1); then
+    # A retained fetch refmap can target local branches. Ignore it, and
+    # never let a new origin prune refs belonging to the previous one.
+    if ! fetch_error=$(git -C "${REPO_ROOT}" fetch --no-prune --no-tags --no-recurse-submodules \
+      --refmap= origin '+refs/heads/*:refs/remotes/origin/*' 2>&1); then
       echo ">> WARNING: fetch failed; keeping workspace: $(redact_url "${fetch_error}")" >&2
     fi
   fi

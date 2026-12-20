@@ -93,16 +93,34 @@ class TestProvisionWorkspace:
         assert provision.code_repo == "https://github.com/user/repo.git"
         assert provision.gate_token is None
 
-    def test_standalone_mount_is_not_a_private_cache_destination(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize("existing_checkout", [False, True])
+    def test_standalone_mount_is_not_a_private_cache_destination(
+        self, tmp_path: Path, existing_checkout: bool
+    ) -> None:
         """A caller-supplied directory could already be mounted by another container."""
         runner = AgentRunner(sandbox=_mock_sandbox())
+        workspace = tmp_path / "workspace"
+        workspace.mkdir()
+        if existing_checkout:
+            (workspace / ".git").mkdir()
         with patch("terok_executor.container.cache.seed_workspace_from_clone_cache") as seed:
             provision = runner._provision_workspace(
-                workspace=tmp_path, repo=tmp_path.as_uri(), gate=False
+                workspace=workspace, repo=tmp_path.as_uri(), gate=False
             )
         seed.assert_not_called()
-        assert provision.host_dir == tmp_path
+        assert provision.host_dir == workspace
         assert provision.code_repo == tmp_path.as_uri()
+
+    def test_nonempty_mount_without_checkout_requires_omitting_repo(self, tmp_path: Path) -> None:
+        """Do not silently run an agent on unrelated files instead of the requested repo."""
+        runner = AgentRunner(sandbox=_mock_sandbox())
+        notes = tmp_path / "notes"
+        notes.write_text("keep")
+        with pytest.raises(SystemExit, match="nonempty"):
+            runner._provision_workspace(workspace=tmp_path, repo=tmp_path.as_uri(), gate=False)
+        provision = runner._provision_workspace(workspace=tmp_path, repo=None, gate=False)
+        assert provision.host_dir == tmp_path
+        assert notes.read_text() == "keep"
 
 
 class TestTaskId:

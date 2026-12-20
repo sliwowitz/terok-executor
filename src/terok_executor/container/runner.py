@@ -1235,7 +1235,8 @@ class AgentRunner:
         script publishes a fresh checkout into the existing mount.
 
         Raises:
-            SystemExit: For a local *repo* with the gate disabled — a host
+            SystemExit: For a nonempty mount without a checkout when a
+                repository is requested, or a local *repo* with the gate disabled — a host
                 directory is unreachable from inside the container except
                 through the gate; bind-mount it with ``--workspace``
                 instead, or drop ``--no-gate``.
@@ -1247,6 +1248,12 @@ class AgentRunner:
 
         if repo is None:
             return WorkspaceProvision(host_dir, None, None, None)
+
+        if host_dir is not None and not (host_dir / ".git").is_dir() and any(host_dir.iterdir()):
+            raise SystemExit(
+                f"Cannot clone into nonempty --workspace {host_dir}. "
+                "Choose an empty directory or omit the repository to use these files as-is."
+            )
 
         code_repo, local_path = _resolve_repo(repo)
         source = code_repo or str(local_path)

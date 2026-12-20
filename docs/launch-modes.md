@@ -65,7 +65,9 @@ The workspace lives inside the container by default — the repo is
 cloned in through the gate, so your source checkout stays untouched and
 the work survives stop/start in podman storage.  Mount a host directory
 with `--workspace` when you want to work directly in it (it outlives
-even `rm`).
+even `rm`). If you also specify a repository, the mount must be empty or
+contain a checkout with a `.git` directory. Omit the repository to work
+with other existing files as-is.
 
 ## Common flags
 

@@ -53,6 +53,11 @@ def _make_source_repo(path: Path) -> None:
     """Create a commit-bearing repo at *path* to serve as clone source."""
     _git("init", "-b", "main", path)
     (path / "file.txt").write_text("v1\n")
+    _commit_all(path, "v1")
+
+
+def _commit_all(path: Path, message: str) -> None:
+    """Commit a change in a scratch repo without relying on the caller's identity."""
     _git("add", ".", cwd=path)
     _git(
         "-c",
@@ -61,7 +66,7 @@ def _make_source_repo(path: Path) -> None:
         "user.email=t@t",
         "commit",
         "-m",
-        "v1",
+        message,
         cwd=path,
     )
 
@@ -113,6 +118,33 @@ def test_restarted_task_reasserts_origin_before_fetch(
     assert ">> fixing origin remote" in result.stdout
     assert _git("remote", "get-url", "origin", cwd=workspace) == gate.as_uri()
     assert _git("remote", "get-url", "--push", "origin", cwd=workspace) == gate.as_uri()
+
+
+@pytest.mark.parametrize("prune_key", ["fetch.prune", "remote.origin.prune"])
+def test_startup_fetch_updates_only_origin_tracking_refs(tmp_path, script_env, prune_key):
+    """A retained refmap must never redirect startup fetches to local branches."""
+    upstream, workspace = tmp_path / "source", tmp_path / "workspace"
+    _make_source_repo(upstream)
+    _git("clone", upstream, workspace)
+    before = _git("rev-parse", "HEAD", cwd=workspace)
+    _git("branch", "topic", cwd=workspace)
+    _git("update-ref", "refs/remotes/origin/only-here", before, cwd=workspace)
+    _git("config", prune_key, "true", cwd=workspace)
+    mapping = "+refs/heads/topic:refs/heads/topic"
+    _git("config", "--add", "remote.origin.fetch", mapping, cwd=workspace)
+    (upstream / "file.txt").write_text("upstream change")
+    _commit_all(upstream, "advance")
+    _git("branch", "topic", cwd=upstream)
+    result = _run_script(
+        {**script_env, "REPO_ROOT": str(workspace), "CODE_REPO": upstream.as_uri()}
+    )
+    assert result.returncode == 0, result.stderr
+    assert _git("rev-parse", "origin/topic", cwd=workspace) == _git(
+        "rev-parse", "HEAD", cwd=upstream
+    )
+    assert _git("rev-parse", "topic", cwd=workspace) == before
+    assert _git("rev-parse", "origin/only-here", cwd=workspace) == before
+    assert mapping in _git("config", "--get-all", "remote.origin.fetch", cwd=workspace)
 
 
 def test_restarted_task_fetch_skips_secondary_remotes(
@@ -210,14 +242,35 @@ def test_failed_clone_cannot_clean_concurrent_writes(tmp_path, script_env, branc
     assert (workspace / "notes").read_text() == "keep\n"
 
 
+def test_checkout_guard_does_not_reserve_a_tracked_path(tmp_path, script_env):
+    """A tracked directory with the old guard name works on first start and restart."""
+    workspace, source = tmp_path / "workspace", tmp_path / "source"
+    workspace.mkdir()
+    _make_source_repo(source)
+    tracked = Path(".terok-checkout-incomplete") / "notes"
+    (source / tracked).parent.mkdir()
+    (source / tracked).write_text("tracked")
+    _commit_all(source, "tracked directory")
+    env = {
+        **script_env,
+        "REPO_ROOT": str(workspace),
+        "CODE_REPO": source.as_uri(),
+        "TEROK_INITIAL_CLONE": "1",
+    }
+    for _ in range(2):
+        result = _run_script(env)
+        assert result.returncode == 0, result.stderr
+        assert (workspace / tracked).read_text() == "tracked"
+        assert not _git("status", "--porcelain", cwd=workspace)
+
+
 def test_publish_never_overwrites_a_file_created_after_the_empty_check(tmp_path, script_env):
     """A collision after one move blocks readiness, even across recreation."""
     workspace, source = tmp_path / "workspace", tmp_path / "source"
     workspace.mkdir()
     _make_source_repo(source)
     (source / "aaa").write_text("first")
-    _git("add", "aaa", cwd=source)
-    _git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", "first", cwd=source)
+    _commit_all(source, "first")
     move = tmp_path / "stub-bin" / "mv"
     move.write_text('#!/bin/sh\necho keep > "$REPO_ROOT/file.txt"\nexec "$REAL_MV" "$@"\n')
     move.chmod(0o700)
@@ -242,7 +295,8 @@ def test_publish_never_overwrites_a_file_created_after_the_empty_check(tmp_path,
         assert "incomplete checkout" in result.stderr
         assert ">> init complete" not in result.stdout
     assert (workspace / "file.txt").read_text() == "keep\n"
-    assert not (workspace / ".git").exists()
+    assert (workspace / ".git" / "terok-checkout-incomplete").is_dir()
+    assert not (workspace / ".git" / "HEAD").exists()
 
 
 @pytest.mark.parametrize("failure", ["included-push", "included-fetch", "locked"])

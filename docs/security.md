@@ -149,7 +149,7 @@ Startup readiness does not guarantee a checkout, even for headless commands.
 Two local failures **do** block startup:
 
 - Publishing a private clone into a mount takes multiple moves. Until the last
-  move succeeds, an empty `.terok-checkout-incomplete` directory in the mount
+  move succeeds, an empty `.git/terok-checkout-incomplete` directory in the mount
   prevents startup, including after recreation. Inspect both the workspace and
   the original container's `~/.terok-clone-attempted/checkout` before replacing
   that container. Reconcile the files manually, then remove the empty directory
