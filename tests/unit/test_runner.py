@@ -93,16 +93,16 @@ class TestProvisionWorkspace:
         assert provision.code_repo == "https://github.com/user/repo.git"
         assert provision.gate_token is None
 
-    def test_mounted_seed_receives_requested_branch_and_origin(self, tmp_path: Path) -> None:
-        """A cached checkout needs the same branch and origin as a fresh clone."""
+    def test_standalone_mount_is_not_a_private_cache_destination(self, tmp_path: Path) -> None:
+        """A caller-supplied directory could already be mounted by another container."""
         runner = AgentRunner(sandbox=_mock_sandbox())
         with patch("terok_executor.container.cache.seed_workspace_from_clone_cache") as seed:
             provision = runner._provision_workspace(
-                workspace=tmp_path, repo=tmp_path.as_uri(), gate=False, branch="feature"
+                workspace=tmp_path, repo=tmp_path.as_uri(), gate=False
             )
-        seed.assert_called_once()
-        assert seed.call_args.kwargs["branch"] == "feature"
-        assert seed.call_args.kwargs["origin_url"] == provision.code_repo
+        seed.assert_not_called()
+        assert provision.host_dir == tmp_path
+        assert provision.code_repo == tmp_path.as_uri()
 
 
 class TestTaskId:
@@ -1679,7 +1679,6 @@ class TestGateIntegration:
         with (
             patch.object(runner, "_ensure_sidecar_image", return_value="terok-l1-sidecar:test"),
             patch.object(runner, "_direct_credential_env", return_value={"GITHUB_TOKEN": "ghp"}),
-            patch("terok_executor.container.runner._seed_from_cache"),
             patch.object(
                 runner,
                 "_setup_gate",

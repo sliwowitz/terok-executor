@@ -132,11 +132,19 @@ file mount would retain an obsolete inode.
 
 ### Workspace initialization
 
-The caller requests an initial clone only for a new, unseeded workspace.
-A clone runs at most once per container and only into an empty directory.
+The host clone cache is for newly allocated, exclusively owned directories
+before mounting. Standalone `--workspace` paths may already be mounted
+elsewhere and are never replaced with a cache directory.
+
+The caller requests one initialization attempt for an unseeded workspace.
+Git clones privately so that its failure cleanup cannot delete concurrent
+writes. Publication preserves the mount and refuses to overwrite a file.
+If the gate lacks the requested branch, initialization tries upstream
+before warning and falling back to the default branch.
 Neither an origin change nor a workspace file authorizes replacement. Later
 starts update managed remotes and fetch without switching branches or cleaning
 the checkout. An unreachable remote emits a warning, not a startup failure.
+Startup readiness does not guarantee a checkout, even for headless commands.
 
 ### Upgrade requirements
 

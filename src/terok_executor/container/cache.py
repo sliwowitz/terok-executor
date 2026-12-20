@@ -3,8 +3,7 @@
 
 """Clone-cache workspace seeding for faster task startup.
 
-When a gate mirror has been synced (``terok gate-sync`` or
-``AgentRunner._setup_gate``), a non-bare clone cache may exist on the
+When a project gate has been synced, a non-bare clone cache may exist on the
 host.  Copying that cache into the task workspace before container
 launch replaces the slow in-container ``git clone`` with a fast file
 copy followed by a best-effort fetch.
@@ -40,7 +39,8 @@ def seed_workspace_from_clone_cache(
 ) -> bool:
     """Pre-populate *workspace_path* from the clone cache for *scope*.
 
-    Only publish a complete checkout into an empty destination. All Git
+    The caller must exclusively own a newly allocated, unmounted
+    destination: publication replaces the directory inode. All Git
     commands run on a private copy of the host cache, never on a task's
     writable tree. A miss or failure leaves the workspace alone.
     """

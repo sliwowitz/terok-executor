@@ -18,6 +18,7 @@ gates, so the HTTP gate 403'd forever.
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -184,6 +185,106 @@ def test_offline_initial_clone_is_not_replayed(tmp_path, script_env):
     _make_source_repo(upstream)
     assert _run_script(env).returncode == 0
     assert not list(workspace.iterdir())
+
+
+@pytest.mark.parametrize("branch", ["", "main"])
+def test_failed_clone_cannot_clean_concurrent_writes(tmp_path, script_env, branch):
+    """Run a real failing clone whose transport simulates a concurrent host writer."""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    transport = tmp_path / "stub-bin" / "ssh"
+    transport.write_text('#!/bin/sh\necho keep > "$REPO_ROOT/notes"\nexit 1\n')
+    transport.chmod(0o700)
+    result = _run_script(
+        {
+            **script_env,
+            "REPO_ROOT": str(workspace),
+            "CODE_REPO": "git@unreachable.invalid:project.git",
+            "GIT_SSH_VARIANT": "ssh",
+            "GIT_BRANCH": branch,
+            "TEROK_INITIAL_CLONE": "1",
+        }
+    )
+    assert result.returncode == 0
+    assert "initial clone failed" in result.stderr
+    assert (workspace / "notes").read_text() == "keep\n"
+
+
+def test_publish_never_overwrites_a_file_created_after_the_empty_check(tmp_path, script_env):
+    """Interleave a host write with the first move of a successful checkout."""
+    workspace, source = tmp_path / "workspace", tmp_path / "source"
+    workspace.mkdir()
+    _make_source_repo(source)
+    move = tmp_path / "stub-bin" / "mv"
+    move.write_text('#!/bin/sh\necho keep > "$REPO_ROOT/file.txt"\nexec "$REAL_MV" "$@"\n')
+    move.chmod(0o700)
+    result = _run_script(
+        {
+            **script_env,
+            "REPO_ROOT": str(workspace),
+            "CODE_REPO": source.as_uri(),
+            "TEROK_INITIAL_CLONE": "1",
+            "REAL_MV": shutil.which("mv"),
+        }
+    )
+    assert result.returncode == 0
+    assert "could not finish publishing" in result.stderr
+    assert (workspace / "file.txt").read_text() == "keep\n"
+    assert not (workspace / ".git").exists()
+
+
+@pytest.mark.parametrize("name", ["gate", "external", "origin"])
+@pytest.mark.parametrize("stale_first", [False, True])
+def test_managed_remote_has_only_one_push_destination(tmp_path, script_env, name, stale_first):
+    """Replacing every stale push URL must not delete existing tracking refs."""
+    source, workspace = tmp_path / "source", tmp_path / "workspace"
+    _make_source_repo(source)
+    url = source.as_uri()
+    _git("clone", url, workspace)
+    if name != "origin":
+        _git("remote", "add", name, url, cwd=workspace)
+    ref = f"refs/remotes/{name}/only-here"
+    _git("update-ref", ref, "HEAD", cwd=workspace)
+    destinations = [url, (tmp_path / "stale").as_uri()]
+    for destination in reversed(destinations) if stale_first else destinations:
+        _git("remote", "set-url", "--add", "--push", name, destination, cwd=workspace)
+    result = _run_script(
+        {
+            **script_env,
+            "REPO_ROOT": str(workspace),
+            "CODE_REPO": url,
+            "GATE_REMOTE_URL": url,
+            "EXTERNAL_REMOTE_URL": url,
+        }
+    )
+    assert result.returncode == 0
+    assert _git("remote", "get-url", "--push", "--all", name, cwd=workspace) == url
+    assert _git("rev-parse", ref, cwd=workspace) == _git("rev-parse", "HEAD", cwd=workspace)
+
+
+@pytest.mark.parametrize("on_upstream", [True, False])
+def test_initial_clone_looks_for_missing_gate_branch_upstream(tmp_path, script_env, on_upstream):
+    """An out-of-date gate cannot silently select its default instead of the requested branch."""
+    workspace, gate, upstream = (tmp_path / name for name in ("workspace", "gate", "upstream"))
+    workspace.mkdir()
+    _make_source_repo(gate)
+    _git("clone", gate, upstream)
+    if on_upstream:
+        _git("branch", "feature", cwd=upstream)
+    result = _run_script(
+        {
+            **script_env,
+            "REPO_ROOT": str(workspace),
+            "CODE_REPO": upstream.as_uri(),
+            "CLONE_FROM": gate.as_uri(),
+            "GIT_BRANCH": "feature",
+            "TEROK_INITIAL_CLONE": "1",
+        }
+    )
+    assert result.returncode == 0
+    expected = "feature" if on_upstream else "main"
+    assert _git("branch", "--show-current", cwd=workspace) == expected
+    assert ("cloning default branch" in result.stderr) is not on_upstream
 
 
 def test_initial_clone_uses_gate_and_sets_online_origin(tmp_path, script_env):

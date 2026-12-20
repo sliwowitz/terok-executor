@@ -153,39 +153,74 @@ redact_url() {
 # this container's private home *before* doing any Git work. Neither a
 # missing .git nor a file in the workspace grants permission to clone.
 initial_clone() {
-  local source="${CLONE_FROM:-${CODE_REPO}}" branch="${GIT_BRANCH:-}" error
+  local attempt="${HOME}/.terok-clone-attempted" error
   [[ "${TEROK_INITIAL_CLONE:-}" == 1 ]] || return 0
-  mkdir -m 700 "${HOME}/.terok-clone-attempted" 2>/dev/null || return 0
+  mkdir -m 700 "${attempt}" 2>/dev/null || return 0
   [[ -z "$(find "${REPO_ROOT}" -mindepth 1 -maxdepth 1 -print -quit)" ]] || return 0
 
+  # Git cleans its destination on failure, including files created by
+  # other writers during the clone. Never give it the live mount.
+  local checkout="${attempt}/checkout"
+  prepare_checkout "${checkout}" || return 0
+  if [[ -f "${checkout}/.gitmodules" ]] &&
+     ! error=$(git -C "${checkout}" submodule update --init --recursive 2>&1); then
+    echo ">> WARNING: incomplete submodules: $(redact_url "${error}")" >&2
+  fi
+  if ! publish_checkout "${checkout}"; then
+    echo ">> WARNING: could not finish publishing checkout; remaining files in ${checkout}" >&2
+  fi
+}
+
+prepare_checkout() {
+  local checkout="$1" source="${CLONE_FROM:-${CODE_REPO}}" branch="${GIT_BRANCH:-}" error
   echo ">> initial clone from $(redact_url "${source}")"
   if [[ -n "${branch}" ]]; then
-    if error=$(git clone --recurse-submodules -b "${branch}" -- "${source}" "${REPO_ROOT}" 2>&1); then
+    if error=$(git clone -b "${branch}" -- "${source}" "${checkout}" 2>&1); then
       return 0
     fi
     if ! grep -Eiq "Remote branch .* not found|couldn't find remote ref" <<<"${error}"; then
       echo ">> WARNING: initial clone failed: $(redact_url "${error}")" >&2
+      return 1
+    fi
+    # A stale gate may lack a branch already available upstream.
+    if [[ "${source}" != "${CODE_REPO}" ]] &&
+       error=$(git clone -b "${branch}" -- "${CODE_REPO}" "${checkout}" 2>&1); then
       return 0
     fi
-    echo ">> WARNING: branch ${branch} not found, cloning default branch" >&2
+    echo ">> WARNING: branch ${branch} unavailable; cloning default branch" >&2
   fi
-  if ! error=$(git clone --recurse-submodules -- "${source}" "${REPO_ROOT}" 2>&1); then
+  if ! error=$(git clone -- "${source}" "${checkout}" 2>&1); then
     echo ">> WARNING: initial clone failed: $(redact_url "${error}")" >&2
+    return 1
   fi
 }
+
+# Preserve the mount itself. Check for intervening writes, then refuse
+# collisions on each move as well. Publish .git last, never over a peer.
+publish_checkout() (
+  local checkout="$1" entry
+  shopt -s dotglob nullglob
+  [[ -z "$(find "${REPO_ROOT}" -mindepth 1 -maxdepth 1 -print -quit)" ]] || return 1
+  for entry in "${checkout}"/*; do
+    [[ "${entry}" == "${checkout}/.git" ]] && continue
+    mv -nT -- "${entry}" "${REPO_ROOT}/${entry##*/}" || return 1
+    [[ ! -e "${entry}" && ! -L "${entry}" ]] || return 1
+  done
+  mv -nT -- "${checkout}/.git" "${REPO_ROOT}/.git" && rmdir -- "${checkout}"
+)
 
 # Change routing, never the checkout. Removing and re-adding a remote
 # would also discard its remote-tracking refs.
 configure_remote() {
   local name="$1" url="$2" current
   [[ -n "${url}" ]] || return 0
-  if current=$(git -C "${REPO_ROOT}" remote get-url "${name}" 2>/dev/null); then
+  if current=$(git -C "${REPO_ROOT}" remote get-url --all "${name}" 2>/dev/null); then
     if [[ "${current}" != "${url}" ]]; then
       echo ">> fixing ${name} remote (was: $(redact_url "${current}"))"
-      git -C "${REPO_ROOT}" remote set-url "${name}" "${url}" || return 1
+      git -C "${REPO_ROOT}" config --local --replace-all "remote.${name}.url" "${url}" || return 1
     fi
-    if [[ "$(git -C "${REPO_ROOT}" remote get-url --push "${name}")" != "${url}" ]]; then
-      git -C "${REPO_ROOT}" remote set-url --push "${name}" "${url}" || return 1
+    if [[ "$(git -C "${REPO_ROOT}" remote get-url --push --all "${name}")" != "${url}" ]]; then
+      git -C "${REPO_ROOT}" config --local --replace-all "remote.${name}.pushurl" "${url}" || return 1
     fi
   else
     git -C "${REPO_ROOT}" remote add "${name}" "${url}" || return 1

@@ -1012,9 +1012,7 @@ class AgentRunner:
             agent_spec = run_roster.get_agent(agent)
             image_tag = self._ensure_images()
 
-        provision = self._provision_workspace(
-            workspace=workspace, repo=repo, gate=gate, branch=branch
-        )
+        provision = self._provision_workspace(workspace=workspace, repo=repo, gate=gate)
 
         # Per-container host state (shield state, staged agent config) —
         # derived from the name so ``rm`` can find it without a registry.
@@ -1221,7 +1219,6 @@ class AgentRunner:
         workspace: Path | None,
         repo: str | None,
         gate: bool,
-        branch: str | None = None,
     ) -> WorkspaceProvision:
         """Resolve the two workspace axes of a run: location and content.
 
@@ -1233,9 +1230,9 @@ class AgentRunner:
         like a URL, so the agent works on an isolated clone and the source
         checkout stays untouched.  ``None`` provisions an empty workspace.
 
-        A mounted workspace additionally gets a host-side seed from the
-        clone cache; the in-container cell starts from the gate mirror
-        alone (there is no host directory to seed).
+        A caller-supplied path may already be bind-mounted, even if it is
+        empty. Never replace that directory with a cache copy. The init
+        script publishes a fresh checkout into the existing mount.
 
         Raises:
             SystemExit: For a local *repo* with the gate disabled — a host
@@ -1266,10 +1263,6 @@ class AgentRunner:
             # Ungated URL: the container clones the upstream directly.
             effective_repo = source
 
-        if host_dir is not None:
-            _seed_from_cache(
-                host_dir, source, self.sandbox.config, origin_url=effective_repo, branch=branch
-            )
         return WorkspaceProvision(host_dir, effective_repo, gate_token, local_path)
 
     def _setup_gate(self, repo_url: str) -> tuple[str, str]:
@@ -1301,12 +1294,7 @@ class AgentRunner:
         gate_path = gate_base / repo_key
 
         # Sync (creates bare mirror if missing, fetches if exists)
-        gate = GitGate(
-            scope=repo_key,
-            gate_path=gate_path,
-            upstream_url=repo_url,
-            clone_cache_base=cfg.clone_cache_base_path,
-        )
+        gate = GitGate(scope=repo_key, gate_path=gate_path, upstream_url=repo_url)
         gate.sync()
 
         # Mint the per-container token and build the URL that embeds it.
@@ -1500,32 +1488,6 @@ def _build_logs_cmd(
 def _generate_task_id() -> str:
     """Generate a short unique task identifier."""
     return uuid.uuid4().hex[:12]
-
-
-def _seed_from_cache(
-    workspace: Path,
-    repo_url: str,
-    cfg: SandboxConfig | None,
-    *,
-    origin_url: str | None = None,
-    branch: str | None = None,
-) -> None:
-    """Seed *workspace* from the clone cache for *repo_url* (best-effort).
-
-    *repo_url* is always the upstream URL (used to derive the cache scope).
-    *origin_url* is written into the seeded ``.git`` as origin — typically
-    the gate HTTP URL when gated, or *repo_url* itself otherwise.
-    """
-    import hashlib
-
-    from .cache import seed_workspace_from_clone_cache
-
-    url_hash = hashlib.sha256(repo_url.encode()).hexdigest()[:12]
-    basename = repo_url.rstrip("/").rsplit("/", 1)[-1].removesuffix(".git")
-    scope = f"{basename}-{url_hash}"
-    seed_workspace_from_clone_cache(
-        workspace, scope, origin_url=origin_url or repo_url, branch=branch, cfg=cfg
-    )
 
 
 def _resolve_repo(repo: str) -> tuple[str | None, Path | None]:

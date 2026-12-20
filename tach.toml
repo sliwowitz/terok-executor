@@ -172,7 +172,6 @@ depends_on = [
     "terok_executor.sandbox",
     "terok_executor._util",
     "terok_executor.container.build",
-    "terok_executor.container.cache",
     "terok_executor.container.env",
     "terok_executor.integrations.sandbox",
     "terok_executor.paths",
