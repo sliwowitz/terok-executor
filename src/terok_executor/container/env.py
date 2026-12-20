@@ -113,6 +113,9 @@ class ContainerEnvSpec:
 
     # -- Repository setup --------------------------------------------------
 
+    initial_clone: bool = False
+    """Request a single clone attempt for a newly allocated, unseeded workspace."""
+
     code_repo: str | None = None
     """Git URL to clone inside the container (→ ``CODE_REPO``)."""
 
@@ -304,7 +307,6 @@ def assemble_container_env(
     # 1. Base env
     env["TASK_ID"] = spec.task_id
     env["REPO_ROOT"] = "/workspace"
-    env["GIT_RESET_MODE"] = "none"
     env["TEROK_CONTAINER_PROTOCOL"] = str(CONTAINER_PROTOCOL)
     env["CLAUDE_CONFIG_DIR"] = "/home/dev/.claude"
 
@@ -333,6 +335,8 @@ def assemble_container_env(
         env["GIT_BRANCH"] = spec.branch
 
     # 6. Repo URLs
+    if spec.initial_clone:
+        env["TEROK_INITIAL_CLONE"] = "1"
     if spec.code_repo:
         env["CODE_REPO"] = spec.code_repo
     if spec.clone_from:

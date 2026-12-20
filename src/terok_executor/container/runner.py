@@ -618,7 +618,7 @@ class AgentRunner:
             volumes, task_dir, required="TEROK_CONTAINER_PROTOCOL" in env
         )
         self._require_host_setup()
-        if has_task_inputs:
+        if has_task_inputs or env.get("CODE_REPO"):
             try:
                 require_image_input_protocol(self.runtime.image(image))
             except RuntimeError as exc:
@@ -1012,7 +1012,9 @@ class AgentRunner:
             agent_spec = run_roster.get_agent(agent)
             image_tag = self._ensure_images()
 
-        provision = self._provision_workspace(workspace=workspace, repo=repo, gate=gate)
+        provision = self._provision_workspace(
+            workspace=workspace, repo=repo, gate=gate, branch=branch
+        )
 
         # Per-container host state (shield state, staged agent config) —
         # derived from the name so ``rm`` can find it without a registry.
@@ -1029,7 +1031,6 @@ class AgentRunner:
             env: dict[str, str] = {
                 "TASK_ID": task_id,
                 "REPO_ROOT": "/workspace",
-                "GIT_RESET_MODE": "none",
             }
             if tz := timezone or detect_host_timezone():
                 env["TZ"] = tz
@@ -1038,6 +1039,7 @@ class AgentRunner:
             env.update(self._direct_credential_env(agent, roster=run_roster))
             if provision.code_repo:
                 env["CODE_REPO"] = provision.code_repo
+                env["TEROK_INITIAL_CLONE"] = "1"
             if provision.gate_token is not None:
                 # The launch path wires this into the supervisor sidecar.
                 env["TEROK_GATE_TOKEN"] = provision.gate_token
@@ -1065,6 +1067,7 @@ class AgentRunner:
                 "agent_name": agent,
                 "workspace_host_path": provision.host_dir,
                 "code_repo": provision.code_repo,
+                "initial_clone": bool(provision.code_repo),
                 "branch": branch,
                 "unrestricted": unrestricted,
                 "agent_config_dir": agent_config_dir,
@@ -1218,6 +1221,7 @@ class AgentRunner:
         workspace: Path | None,
         repo: str | None,
         gate: bool,
+        branch: str | None = None,
     ) -> WorkspaceProvision:
         """Resolve the two workspace axes of a run: location and content.
 
@@ -1263,7 +1267,9 @@ class AgentRunner:
             effective_repo = source
 
         if host_dir is not None:
-            _seed_from_cache(host_dir, source, self.sandbox.config, origin_url=effective_repo)
+            _seed_from_cache(
+                host_dir, source, self.sandbox.config, origin_url=effective_repo, branch=branch
+            )
         return WorkspaceProvision(host_dir, effective_repo, gate_token, local_path)
 
     def _setup_gate(self, repo_url: str) -> tuple[str, str]:
@@ -1502,6 +1508,7 @@ def _seed_from_cache(
     cfg: SandboxConfig | None,
     *,
     origin_url: str | None = None,
+    branch: str | None = None,
 ) -> None:
     """Seed *workspace* from the clone cache for *repo_url* (best-effort).
 
@@ -1516,7 +1523,9 @@ def _seed_from_cache(
     url_hash = hashlib.sha256(repo_url.encode()).hexdigest()[:12]
     basename = repo_url.rstrip("/").rsplit("/", 1)[-1].removesuffix(".git")
     scope = f"{basename}-{url_hash}"
-    seed_workspace_from_clone_cache(workspace, scope, origin_url=origin_url or repo_url, cfg=cfg)
+    seed_workspace_from_clone_cache(
+        workspace, scope, origin_url=origin_url or repo_url, branch=branch, cfg=cfg
+    )
 
 
 def _resolve_repo(repo: str) -> tuple[str | None, Path | None]:

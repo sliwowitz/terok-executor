@@ -35,7 +35,7 @@ CONTAINER_AGENT_EVENTS = "/home/dev/.terok/events"
 INITIAL_PROMPT_FILENAME = "initial-prompt.txt"
 INITIAL_PROMPT_CONSUMED_FILENAME = "initial-prompt.consumed"
 INPUTS_PROTOCOL_LABEL = "ai.terok.inputs-protocol"
-INPUTS_PROTOCOL = "1"
+INPUTS_PROTOCOL = "2"
 TASK_INPUT_PROTOCOL = "4"
 # Prompts travel as one argv element; leave headroom below Linux's 128 KiB cap.
 MAX_PROMPT_BYTES = 120 * 1024
@@ -90,7 +90,7 @@ def require_image_input_protocol(image: Image) -> None:
     """Reject obsolete images before an orchestrator removes a retained task."""
     if _inspect_protocol_image(image).labels.get(INPUTS_PROTOCOL_LABEL) != INPUTS_PROTOCOL:
         raise InputProtocolMismatch(
-            f"Image {image.ref!r} lacks the read-only task-input protocol. "
+            f"Image {image.ref!r} lacks the safe workspace initialization protocol. "
             "Rebuild the agent and project images, then recreate the task."
         )
 

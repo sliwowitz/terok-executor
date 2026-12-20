@@ -20,8 +20,11 @@ from __future__ import annotations
 import os
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+
+from terok_executor.container.cache import seed_workspace_from_clone_cache
 
 SCRIPT = (
     Path(__file__).parents[2]
@@ -126,28 +129,130 @@ def test_restarted_task_fetch_skips_secondary_remotes(
     assert result.returncode == 0, result.stderr
 
 
-def test_new_task_cache_mismatch_still_wipes(tmp_path: Path, script_env: dict[str, str]) -> None:
-    """The stale-cache wipe wins over the origin re-assert on new tasks.
-
-    A cached workspace whose origin matches neither CODE_REPO nor
-    CLONE_FROM is wrong content, not just a wrong URL — it must be wiped
-    and re-cloned, not repointed and kept.
-    """
-    gate = tmp_path / "gate.git"
-    _make_source_repo(gate)
-    stale_source = tmp_path / "stale.git"
-    _make_source_repo(stale_source)
-    (stale_source / "file.txt").write_text("stale\n")
-    _git("add", ".", cwd=stale_source)
-    _git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", "stale", cwd=stale_source)
-    workspace = tmp_path / "workspace"
-    _git("clone", stale_source.as_uri(), workspace)
-    (workspace / ".new-task-marker").touch()
-
-    result = _run_script({**script_env, "REPO_ROOT": str(workspace), "CODE_REPO": gate.as_uri()})
-
+@pytest.mark.parametrize("legacy_marker", [True, False])
+def test_gate_to_online_preserves_workspace(tmp_path, script_env, legacy_marker):
+    """Changing the gate token and origin cannot turn old work into a cache."""
+    upstream, gate, workspace = (tmp_path / name for name in ("upstream", "gate", "workspace"))
+    _make_source_repo(upstream)
+    _git("clone", upstream, gate)
+    _git("clone", gate.as_uri(), workspace)
+    _git("switch", "-c", "wip", cwd=workspace)
+    tracked = workspace / "file.txt"
+    tracked.write_text("staged")
+    _git("add", ".", cwd=workspace)
+    tracked.write_text("unstaged")
+    (workspace / "notes").write_text("private")
+    if legacy_marker:
+        (workspace / ".new-task-marker").touch()
+    before = _git("status", "--porcelain", cwd=workspace)
+    new_gate = (tmp_path / "new-gate").as_uri()
+    result = _run_script(
+        {
+            **script_env,
+            "REPO_ROOT": str(workspace),
+            "CODE_REPO": upstream.as_uri(),
+            "CLONE_FROM": new_gate,
+            "GATE_REMOTE_URL": new_gate,
+            "GIT_BRANCH": "main",
+        }
+    )
     assert result.returncode == 0, result.stderr
-    assert "wiping for fresh clone" in result.stdout
-    assert _git("remote", "get-url", "origin", cwd=workspace) == gate.as_uri()
-    assert (workspace / "file.txt").read_text() == "v1\n"
-    assert not (workspace / ".new-task-marker").exists()
+    assert _git("status", "--porcelain", cwd=workspace) == before
+    assert _git("branch", "--show-current", cwd=workspace) == "wip"
+    assert _git("show", ":file.txt", cwd=workspace) == "staged"
+    assert tracked.read_text() == "unstaged"
+    assert (workspace / "notes").read_text() == "private"
+    assert _git("remote", "get-url", "origin", cwd=workspace) == upstream.as_uri()
+    assert _git("remote", "get-url", "gate", cwd=workspace) == new_gate
+
+
+def test_offline_initial_clone_is_not_replayed(tmp_path, script_env):
+    """A retained container replays its environment, not its first clone."""
+    workspace, upstream = tmp_path / "workspace", tmp_path / "offline"
+    workspace.mkdir()
+    env = {
+        **script_env,
+        "REPO_ROOT": str(workspace),
+        "CODE_REPO": upstream.as_uri(),
+        "TEROK_INITIAL_CLONE": "1",
+        "GIT_BRANCH": "main",
+    }
+    result = _run_script(env)
+    assert result.returncode == 0 and ">> init complete" in result.stdout
+    assert "WARNING" in result.stderr
+    _make_source_repo(upstream)
+    assert _run_script(env).returncode == 0
+    assert not list(workspace.iterdir())
+
+
+def test_initial_clone_uses_gate_and_sets_online_origin(tmp_path, script_env):
+    """An unavailable upstream still leaves a usable checkout of the requested branch."""
+    workspace, gate = tmp_path / "workspace", tmp_path / "gate"
+    workspace.mkdir()
+    _make_source_repo(gate)
+    _git("branch", "feature", cwd=gate)
+    upstream = (tmp_path / "offline").as_uri()
+    result = _run_script(
+        {
+            **script_env,
+            "REPO_ROOT": str(workspace),
+            "CODE_REPO": upstream,
+            "CLONE_FROM": gate.as_uri(),
+            "GIT_BRANCH": "feature",
+            "TEROK_INITIAL_CLONE": "1",
+        }
+    )
+    assert result.returncode == 0, result.stderr
+    assert _git("branch", "--show-current", cwd=workspace) == "feature"
+    assert _git("remote", "get-url", "origin", cwd=workspace) == upstream
+    assert ">> init complete" in result.stdout
+
+
+@pytest.mark.parametrize("empty", [False, True])
+def test_recreate_does_not_clone_even_without_git(tmp_path, script_env, empty):
+    """An empty or manually populated directory is not proof of a new task."""
+    workspace, upstream = tmp_path / "workspace", tmp_path / "upstream"
+    workspace.mkdir()
+    _make_source_repo(upstream)
+    if not empty:
+        (workspace / "notes").write_text("keep")
+    result = _run_script(
+        {**script_env, "REPO_ROOT": str(workspace), "CODE_REPO": upstream.as_uri()}
+    )
+    assert result.returncode == 0
+    assert not (workspace / ".git").exists()
+    if not empty:
+        assert (workspace / "notes").read_text() == "keep"
+
+
+def test_seed_selects_branch_before_publishing(tmp_path):
+    """Branch selection and remote setup happen on the private staging tree."""
+    upstream, cache, workspace = tmp_path / "source", tmp_path / "cache", tmp_path / "workspace"
+    _make_source_repo(upstream)
+    _git("branch", "feature", cwd=upstream)
+    _git("clone", upstream, cache / "project")
+    workspace.mkdir()
+    assert seed_workspace_from_clone_cache(
+        workspace,
+        "project",
+        branch="feature",
+        origin_url=upstream.as_uri(),
+        cfg=SimpleNamespace(clone_cache_base_path=cache),
+    )
+    assert _git("branch", "--show-current", cwd=workspace) == "feature"
+    assert _git("remote", "get-url", "origin", cwd=workspace) == upstream.as_uri()
+    assert _git("branch", "--show-current", cwd=cache / "project") == "main"
+
+
+def test_failed_fetch_does_not_prevent_readiness_or_change_branch(tmp_path, script_env):
+    """An offline cached repository remains usable even with a legacy marker."""
+    workspace = tmp_path / "workspace"
+    _make_source_repo(workspace)
+    (workspace / "notes").write_text("keep")
+    (workspace / ".new-task-marker").touch()
+    offline = (tmp_path / "offline").as_uri()
+    _git("remote", "add", "origin", offline, cwd=workspace)
+    result = _run_script({**script_env, "REPO_ROOT": str(workspace), "CODE_REPO": offline})
+    assert result.returncode == 0 and ">> init complete" in result.stdout
+    assert "WARNING: fetch failed" in result.stderr
+    assert (workspace / "notes").read_text() == "keep"

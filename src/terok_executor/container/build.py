@@ -914,6 +914,8 @@ def render_l1_sidecar(
         {
             "BASE_IMAGE": l0_image,
             "TOOL_CACHE_BUST": cache_bust,
+            "inputs_protocol_label": INPUTS_PROTOCOL_LABEL,
+            "inputs_protocol": INPUTS_PROTOCOL,
             "bridge_install": _BRIDGE_INSTALL,
             "tool_name": tool_name,
             "family": family,

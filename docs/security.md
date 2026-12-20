@@ -130,10 +130,18 @@ channels. Other task state and vendor files remain isolated copies in sealed
 mode. Atomic host publication is visible through directory mounts; an individual
 file mount would retain an obsolete inode.
 
+### Workspace initialization
+
+The caller requests an initial clone only for a new, unseeded workspace.
+A clone runs at most once per container and only into an empty directory.
+Neither an origin change nor a workspace file authorizes replacement. Later
+starts update managed remotes and fetch without switching branches or cleaning
+the checkout. An unreachable remote emits a warning, not a startup failure.
+
 ### Upgrade requirements
 
 Rebuild the agent and project images and recreate retained task containers.
-Restarting cannot replace their old writable-input mounts. Old images and
+Restarting cannot replace their old writable-input mounts or unsafe Git init script. Old images and
 containers fail with an actionable recreation error. Shared vendor settings and
 sessions can be retained, but symlinked or hardlinked host-consumed files must be
 replaced with ordinary files. There is no unsafe one-time migration exception.

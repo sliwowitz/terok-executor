@@ -158,9 +158,9 @@ class TestBaseEnv:
         result = assemble_container_env(base_spec, roster, caller_manages_vault=True)
         assert result.env["REPO_ROOT"] == "/workspace"
 
-    def test_git_reset_mode(self, base_spec, roster):
+    def test_no_implicit_clone(self, base_spec, roster):
         result = assemble_container_env(base_spec, roster, caller_manages_vault=True)
-        assert result.env["GIT_RESET_MODE"] == "none"
+        assert "TEROK_INITIAL_CLONE" not in result.env
 
     def test_claude_config_dir(self, base_spec, roster):
         result = assemble_container_env(base_spec, roster, caller_manages_vault=True)
