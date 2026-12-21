@@ -18,10 +18,14 @@ gates, so the HTTP gate 403'd forever.
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+
+from terok_executor.container.cache import seed_workspace_from_clone_cache
 
 SCRIPT = (
     Path(__file__).parents[2]
@@ -49,6 +53,11 @@ def _make_source_repo(path: Path) -> None:
     """Create a commit-bearing repo at *path* to serve as clone source."""
     _git("init", "-b", "main", path)
     (path / "file.txt").write_text("v1\n")
+    _commit_all(path, "v1")
+
+
+def _commit_all(path: Path, message: str) -> None:
+    """Commit a change in a scratch repo without relying on the caller's identity."""
     _git("add", ".", cwd=path)
     _git(
         "-c",
@@ -57,7 +66,7 @@ def _make_source_repo(path: Path) -> None:
         "user.email=t@t",
         "commit",
         "-m",
-        "v1",
+        message,
         cwd=path,
     )
 
@@ -111,6 +120,33 @@ def test_restarted_task_reasserts_origin_before_fetch(
     assert _git("remote", "get-url", "--push", "origin", cwd=workspace) == gate.as_uri()
 
 
+@pytest.mark.parametrize("prune_key", ["fetch.prune", "remote.origin.prune"])
+def test_startup_fetch_updates_only_origin_tracking_refs(tmp_path, script_env, prune_key):
+    """A retained refmap must never redirect startup fetches to local branches."""
+    upstream, workspace = tmp_path / "source", tmp_path / "workspace"
+    _make_source_repo(upstream)
+    _git("clone", upstream, workspace)
+    before = _git("rev-parse", "HEAD", cwd=workspace)
+    _git("branch", "topic", cwd=workspace)
+    _git("update-ref", "refs/remotes/origin/only-here", before, cwd=workspace)
+    _git("config", prune_key, "true", cwd=workspace)
+    mapping = "+refs/heads/topic:refs/heads/topic"
+    _git("config", "--add", "remote.origin.fetch", mapping, cwd=workspace)
+    (upstream / "file.txt").write_text("upstream change")
+    _commit_all(upstream, "advance")
+    _git("branch", "topic", cwd=upstream)
+    result = _run_script(
+        {**script_env, "REPO_ROOT": str(workspace), "CODE_REPO": upstream.as_uri()}
+    )
+    assert result.returncode == 0, result.stderr
+    assert _git("rev-parse", "origin/topic", cwd=workspace) == _git(
+        "rev-parse", "HEAD", cwd=upstream
+    )
+    assert _git("rev-parse", "topic", cwd=workspace) == before
+    assert _git("rev-parse", "origin/only-here", cwd=workspace) == before
+    assert mapping in _git("config", "--get-all", "remote.origin.fetch", cwd=workspace)
+
+
 def test_restarted_task_fetch_skips_secondary_remotes(
     tmp_path: Path, script_env: dict[str, str]
 ) -> None:
@@ -126,28 +162,303 @@ def test_restarted_task_fetch_skips_secondary_remotes(
     assert result.returncode == 0, result.stderr
 
 
-def test_new_task_cache_mismatch_still_wipes(tmp_path: Path, script_env: dict[str, str]) -> None:
-    """The stale-cache wipe wins over the origin re-assert on new tasks.
-
-    A cached workspace whose origin matches neither CODE_REPO nor
-    CLONE_FROM is wrong content, not just a wrong URL — it must be wiped
-    and re-cloned, not repointed and kept.
-    """
-    gate = tmp_path / "gate.git"
-    _make_source_repo(gate)
-    stale_source = tmp_path / "stale.git"
-    _make_source_repo(stale_source)
-    (stale_source / "file.txt").write_text("stale\n")
-    _git("add", ".", cwd=stale_source)
-    _git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", "stale", cwd=stale_source)
-    workspace = tmp_path / "workspace"
-    _git("clone", stale_source.as_uri(), workspace)
-    (workspace / ".new-task-marker").touch()
-
-    result = _run_script({**script_env, "REPO_ROOT": str(workspace), "CODE_REPO": gate.as_uri()})
-
+@pytest.mark.parametrize("legacy_marker", [True, False])
+def test_gate_to_online_preserves_workspace(tmp_path, script_env, legacy_marker):
+    """Changing the gate token and origin cannot turn old work into a cache."""
+    upstream, gate, workspace = (tmp_path / name for name in ("upstream", "gate", "workspace"))
+    _make_source_repo(upstream)
+    _git("clone", upstream, gate)
+    _git("clone", gate.as_uri(), workspace)
+    _git("switch", "-c", "wip", cwd=workspace)
+    tracked = workspace / "file.txt"
+    tracked.write_text("staged")
+    _git("add", ".", cwd=workspace)
+    tracked.write_text("unstaged")
+    (workspace / "notes").write_text("private")
+    if legacy_marker:
+        (workspace / ".new-task-marker").touch()
+    before = _git("status", "--porcelain", cwd=workspace)
+    new_gate = (tmp_path / "new-gate").as_uri()
+    result = _run_script(
+        {
+            **script_env,
+            "REPO_ROOT": str(workspace),
+            "CODE_REPO": upstream.as_uri(),
+            "CLONE_FROM": new_gate,
+            "GATE_REMOTE_URL": new_gate,
+            "GIT_BRANCH": "main",
+        }
+    )
     assert result.returncode == 0, result.stderr
-    assert "wiping for fresh clone" in result.stdout
-    assert _git("remote", "get-url", "origin", cwd=workspace) == gate.as_uri()
+    assert _git("status", "--porcelain", cwd=workspace) == before
+    assert _git("branch", "--show-current", cwd=workspace) == "wip"
+    assert _git("show", ":file.txt", cwd=workspace) == "staged"
+    assert tracked.read_text() == "unstaged"
+    assert (workspace / "notes").read_text() == "private"
+    assert _git("remote", "get-url", "origin", cwd=workspace) == upstream.as_uri()
+    assert _git("remote", "get-url", "gate", cwd=workspace) == new_gate
+
+
+def test_offline_initial_clone_is_not_replayed(tmp_path, script_env):
+    """A retained container replays its environment, not its first clone."""
+    workspace, upstream = tmp_path / "workspace", tmp_path / "offline"
+    workspace.mkdir()
+    env = {
+        **script_env,
+        "REPO_ROOT": str(workspace),
+        "CODE_REPO": upstream.as_uri(),
+        "TEROK_INITIAL_CLONE": "1",
+        "GIT_BRANCH": "main",
+    }
+    result = _run_script(env)
+    assert result.returncode == 0
+    assert ">> init complete" in result.stdout
+    assert "WARNING" in result.stderr
+    _make_source_repo(upstream)
+    assert _run_script(env).returncode == 0
+    assert not list(workspace.iterdir())
+
+
+@pytest.mark.parametrize("branch", ["", "main"])
+def test_failed_clone_cannot_clean_concurrent_writes(tmp_path, script_env, branch):
+    """Run a real failing clone whose transport simulates a concurrent host writer."""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    transport = tmp_path / "stub-bin" / "ssh"
+    transport.write_text('#!/bin/sh\necho keep > "$REPO_ROOT/notes"\nexit 1\n')
+    transport.chmod(0o700)
+    result = _run_script(
+        {
+            **script_env,
+            "REPO_ROOT": str(workspace),
+            "CODE_REPO": "git@unreachable.invalid:project.git",
+            "GIT_SSH_VARIANT": "ssh",
+            "GIT_BRANCH": branch,
+            "TEROK_INITIAL_CLONE": "1",
+        }
+    )
+    assert result.returncode == 0
+    assert "initial clone failed" in result.stderr
+    assert (workspace / "notes").read_text() == "keep\n"
+
+
+def test_checkout_guard_does_not_reserve_a_tracked_path(tmp_path, script_env):
+    """A tracked directory with the old guard name works on first start and restart."""
+    workspace, source = tmp_path / "workspace", tmp_path / "source"
+    workspace.mkdir()
+    _make_source_repo(source)
+    tracked = Path(".terok-checkout-incomplete") / "notes"
+    (source / tracked).parent.mkdir()
+    (source / tracked).write_text("tracked")
+    _commit_all(source, "tracked directory")
+    env = {
+        **script_env,
+        "REPO_ROOT": str(workspace),
+        "CODE_REPO": source.as_uri(),
+        "TEROK_INITIAL_CLONE": "1",
+    }
+    for _ in range(2):
+        result = _run_script(env)
+        assert result.returncode == 0, result.stderr
+        assert (workspace / tracked).read_text() == "tracked"
+        assert not _git("status", "--porcelain", cwd=workspace)
+
+
+def test_publish_never_overwrites_a_file_created_after_the_empty_check(tmp_path, script_env):
+    """A collision after one move blocks readiness, even across recreation."""
+    workspace, source = tmp_path / "workspace", tmp_path / "source"
+    workspace.mkdir()
+    _make_source_repo(source)
+    (source / "aaa").write_text("first")
+    _commit_all(source, "first")
+    move = tmp_path / "stub-bin" / "mv"
+    move.write_text('#!/bin/sh\necho keep > "$REPO_ROOT/file.txt"\nexec "$REAL_MV" "$@"\n')
+    move.chmod(0o700)
+    env = {
+        **script_env,
+        "REPO_ROOT": str(workspace),
+        "CODE_REPO": source.as_uri(),
+        "TEROK_INITIAL_CLONE": "1",
+        "REAL_MV": shutil.which("mv"),
+    }
+    result = _run_script(env)
+    assert result.returncode != 0
+    assert ">> init complete" not in result.stdout
+    assert "could not finish publishing" in result.stderr
+    assert (workspace / "aaa").read_text() == "first"
+    for retry in (
+        env,
+        {**script_env, "HOME": str(tmp_path / "new-home"), "REPO_ROOT": str(workspace)},
+    ):
+        result = _run_script(retry)
+        assert result.returncode != 0
+        assert "incomplete checkout" in result.stderr
+        assert ">> init complete" not in result.stdout
+    assert (workspace / "file.txt").read_text() == "keep\n"
+    assert (workspace / ".git" / "terok-checkout-incomplete").is_dir()
+    assert not (workspace / ".git" / "HEAD").exists()
+
+
+@pytest.mark.parametrize("failure", ["included-push", "included-fetch", "locked"])
+def test_unrepairable_managed_remote_blocks_readiness(tmp_path, script_env, failure):
+    """Local overrides cannot neutralize an additional destination from an include."""
+    source, workspace = tmp_path / "source", tmp_path / "workspace"
+    _make_source_repo(source)
+    url = source.as_uri()
+    _git("clone", url, workspace)
+    stale = (tmp_path / "stale").as_uri()
+    _git("remote", "add", "gate", url, cwd=workspace)
+    if failure == "locked":
+        _git("remote", "set-url", "origin", stale, cwd=workspace)
+        (workspace / ".git" / "config.lock").touch()
+        name = "origin"
+    else:
+        name = "gate"
+        include = tmp_path / "included"
+        key = "pushurl" if failure == "included-push" else "url"
+        _git("config", "--file", include, f"remote.{name}.{key}", stale)
+        _git("config", "--local", "include.path", include, cwd=workspace)
+    result = _run_script(
+        {**script_env, "REPO_ROOT": str(workspace), "CODE_REPO": url, "GATE_REMOTE_URL": url}
+    )
+    assert result.returncode != 0
+    assert f"cannot verify {name}" in result.stderr
+    assert ">> init complete" not in result.stdout
     assert (workspace / "file.txt").read_text() == "v1\n"
-    assert not (workspace / ".new-task-marker").exists()
+
+
+@pytest.mark.parametrize("name", ["gate", "external", "origin"])
+@pytest.mark.parametrize("stale_first", [False, True])
+def test_managed_remote_has_only_one_push_destination(tmp_path, script_env, name, stale_first):
+    """Replacing every stale push URL must not delete existing tracking refs."""
+    source, workspace = tmp_path / "source", tmp_path / "workspace"
+    _make_source_repo(source)
+    url = source.as_uri()
+    _git("clone", url, workspace)
+    if name != "origin":
+        _git("remote", "add", name, url, cwd=workspace)
+    ref = f"refs/remotes/{name}/only-here"
+    _git("update-ref", ref, "HEAD", cwd=workspace)
+    destinations = [url, (tmp_path / "stale").as_uri()]
+    for destination in reversed(destinations) if stale_first else destinations:
+        _git("remote", "set-url", "--add", "--push", name, destination, cwd=workspace)
+    result = _run_script(
+        {
+            **script_env,
+            "REPO_ROOT": str(workspace),
+            "CODE_REPO": url,
+            "GATE_REMOTE_URL": url,
+            "EXTERNAL_REMOTE_URL": url,
+        }
+    )
+    assert result.returncode == 0
+    assert _git("remote", "get-url", "--push", "--all", name, cwd=workspace) == url
+    assert _git("rev-parse", ref, cwd=workspace) == _git("rev-parse", "HEAD", cwd=workspace)
+
+
+@pytest.mark.parametrize("on_upstream", [True, False])
+def test_initial_clone_looks_for_missing_gate_branch_upstream(tmp_path, script_env, on_upstream):
+    """An out-of-date gate cannot silently select its default instead of the requested branch."""
+    workspace, gate, upstream = (tmp_path / name for name in ("workspace", "gate", "upstream"))
+    workspace.mkdir()
+    _make_source_repo(gate)
+    _git("clone", gate, upstream)
+    if on_upstream:
+        _git("branch", "feature", cwd=upstream)
+    result = _run_script(
+        {
+            **script_env,
+            "REPO_ROOT": str(workspace),
+            "CODE_REPO": upstream.as_uri(),
+            "CLONE_FROM": gate.as_uri(),
+            "GIT_BRANCH": "feature",
+            "TEROK_INITIAL_CLONE": "1",
+        }
+    )
+    assert result.returncode == 0
+    expected = "feature" if on_upstream else "main"
+    assert _git("branch", "--show-current", cwd=workspace) == expected
+    assert ("cloning default branch" in result.stderr) is not on_upstream
+
+
+def test_initial_clone_uses_gate_and_sets_online_origin(tmp_path, script_env):
+    """An unavailable upstream still leaves a usable checkout of the requested branch."""
+    workspace, gate = tmp_path / "workspace", tmp_path / "gate"
+    workspace.mkdir()
+    _make_source_repo(gate)
+    _git("branch", "feature", cwd=gate)
+    upstream = (tmp_path / "offline").as_uri()
+    result = _run_script(
+        {
+            **script_env,
+            "REPO_ROOT": str(workspace),
+            "CODE_REPO": upstream,
+            "CLONE_FROM": gate.as_uri(),
+            "GIT_BRANCH": "feature",
+            "TEROK_INITIAL_CLONE": "1",
+        }
+    )
+    assert result.returncode == 0, result.stderr
+    assert _git("branch", "--show-current", cwd=workspace) == "feature"
+    assert _git("remote", "get-url", "origin", cwd=workspace) == upstream
+    assert ">> init complete" in result.stdout
+
+
+@pytest.mark.parametrize("empty", [False, True])
+def test_recreate_does_not_clone_even_without_git(tmp_path, script_env, empty):
+    """An empty or manually populated directory is not proof of a new task."""
+    workspace, upstream = tmp_path / "workspace", tmp_path / "upstream"
+    workspace.mkdir()
+    _make_source_repo(upstream)
+    if not empty:
+        (workspace / "notes").write_text("keep")
+    result = _run_script(
+        {**script_env, "REPO_ROOT": str(workspace), "CODE_REPO": upstream.as_uri()}
+    )
+    assert result.returncode == 0
+    assert not (workspace / ".git").exists()
+    if not empty:
+        assert (workspace / "notes").read_text() == "keep"
+
+
+def test_seed_selects_branch_before_publishing(tmp_path, monkeypatch):
+    """Caller Git overrides must not redirect either staged operation."""
+    upstream, cache, workspace = tmp_path / "source", tmp_path / "cache", tmp_path / "workspace"
+    _make_source_repo(upstream)
+    _git("branch", "feature", cwd=upstream)
+    _git("clone", upstream, cache / "project")
+    workspace.mkdir()
+    _git("remote", "add", "origin", cache.as_uri(), cwd=upstream)
+    with monkeypatch.context() as caller:
+        caller.setenv("GIT_DIR", str(upstream / ".git"))
+        caller.setenv("GIT_WORK_TREE", str(upstream))
+        caller.setenv("GIT_COMMON_DIR", str(upstream / ".git"))
+        caller.setenv("GIT_INDEX_FILE", str(upstream / ".git" / "index"))
+        caller.setenv("GIT_OBJECT_DIRECTORY", str(upstream / ".git" / "objects"))
+        assert seed_workspace_from_clone_cache(
+            workspace,
+            "project",
+            branch="feature",
+            origin_url=upstream.as_uri(),
+            cfg=SimpleNamespace(clone_cache_base_path=cache),
+        )
+    assert _git("branch", "--show-current", cwd=upstream) == "main"
+    assert _git("remote", "get-url", "origin", cwd=upstream) == cache.as_uri()
+    assert _git("branch", "--show-current", cwd=workspace) == "feature"
+    assert _git("remote", "get-url", "origin", cwd=workspace) == upstream.as_uri()
+    assert _git("branch", "--show-current", cwd=cache / "project") == "main"
+
+
+def test_failed_fetch_does_not_prevent_readiness_or_change_branch(tmp_path, script_env):
+    """An offline cached repository remains usable even with a legacy marker."""
+    workspace = tmp_path / "workspace"
+    _make_source_repo(workspace)
+    (workspace / "notes").write_text("keep")
+    (workspace / ".new-task-marker").touch()
+    offline = (tmp_path / "offline").as_uri()
+    _git("remote", "add", "origin", offline, cwd=workspace)
+    result = _run_script({**script_env, "REPO_ROOT": str(workspace), "CODE_REPO": offline})
+    assert result.returncode == 0
+    assert ">> init complete" in result.stdout
+    assert "WARNING: fetch failed" in result.stderr
+    assert (workspace / "notes").read_text() == "keep"

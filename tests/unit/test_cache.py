@@ -12,7 +12,6 @@ from unittest.mock import patch
 from terok_executor.container.cache import (
     _copy_tree,
     _resolve_cache_dir,
-    _wipe_workspace_contents,
     seed_workspace_from_clone_cache,
 )
 
@@ -65,22 +64,6 @@ class TestCopyTree:
         assert (dst / "file.txt").read_text() == "hello"
 
 
-class TestWipeWorkspaceContents:
-    """Verify workspace cleanup removes all contents."""
-
-    def test_removes_all_contents(self, tmp_path: Path) -> None:
-        (tmp_path / ".git").mkdir()
-        (tmp_path / ".git" / "HEAD").write_text("ref: refs/heads/main")
-        (tmp_path / "README.md").write_text("hello")
-        (tmp_path / "src").mkdir()
-        (tmp_path / "src" / "main.py").write_text("pass")
-        _wipe_workspace_contents(tmp_path)
-        assert not any(tmp_path.iterdir())
-
-    def test_noop_when_empty(self, tmp_path: Path) -> None:
-        _wipe_workspace_contents(tmp_path)  # should not raise
-
-
 class TestSeedWorkspaceFromCloneCache:
     """Verify the public seed entry point."""
 
@@ -99,7 +82,7 @@ class TestSeedWorkspaceFromCloneCache:
 
         with (
             patch("terok_executor.container.cache._copy_tree") as mock_copy,
-            patch("terok_executor.container.cache._rewrite_origin") as mock_rewrite,
+            patch("terok_executor.container.cache._staged_git") as staged_git,
         ):
             # Simulate _copy_tree creating .git in workspace
             def fake_copy(src, dst):
@@ -112,7 +95,28 @@ class TestSeedWorkspaceFromCloneCache:
 
         assert result is True
         mock_copy.assert_called_once()
-        mock_rewrite.assert_called_once_with(ws, "git@github.com:org/repo.git")
+        staged = mock_copy.call_args.args[1]
+        assert staged != ws
+        staged_git.assert_called_once_with(
+            staged, "remote", "set-url", "--", "origin", "git@github.com:org/repo.git"
+        )
+        assert (ws / ".git").is_dir()
+
+    def test_incomplete_cache_copy_is_not_published(self, tmp_path: Path) -> None:
+        """A missing .git in staging must not turn a partial checkout into a seed."""
+        cache = tmp_path / "cache"
+        (cache / "project" / ".git").mkdir(parents=True)
+        workspace = tmp_path / "workspace"
+        workspace.mkdir()
+
+        def copy_without_git(src, staged):
+            (staged / "partial").touch()
+
+        with patch("terok_executor.container.cache._copy_tree", side_effect=copy_without_git):
+            assert not seed_workspace_from_clone_cache(
+                workspace, "project", cfg=SimpleNamespace(clone_cache_base_path=cache)
+            )
+        assert not list(workspace.iterdir())
 
     def test_skips_when_git_exists(self, tmp_path: Path) -> None:
         ws = tmp_path / "workspace"
@@ -186,14 +190,21 @@ def test_fallback_preserves_source_symlinks_instead_of_dereferencing(tmp_path):
     assert (target / "link").is_symlink()
 
 
-def test_cleanup_unlinks_directory_symlink_without_touching_target(tmp_path):
-    """Cleanup stays inside the pinned task directory."""
-    outside = tmp_path / "outside"
-    outside.mkdir()
-    (outside / "file").write_text("Unchanged")
-    target = tmp_path / "target"
-    target.mkdir()
-    (target / "link").symlink_to(outside, target_is_directory=True)
-    _wipe_workspace_contents(target)
-    assert (outside / "file").read_text() == "Unchanged"
-    assert not list(target.iterdir())
+def test_publish_never_replaces_concurrent_work(tmp_path):
+    """Files arriving while a seed is being prepared survive the failed publish."""
+    cache = tmp_path / "cache"
+    (cache / "project" / ".git").mkdir(parents=True)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    notes = workspace / "notes"
+
+    def concurrent_write(src, staged):
+        (staged / ".git").mkdir()
+        notes.write_text("keep")
+
+    with patch("terok_executor.container.cache._copy_tree", side_effect=concurrent_write):
+        assert not seed_workspace_from_clone_cache(
+            workspace, "project", cfg=SimpleNamespace(clone_cache_base_path=cache)
+        )
+    assert notes.read_text() == "keep"
+    assert not (workspace / ".git").exists()

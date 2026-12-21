@@ -10,14 +10,12 @@ set -euo pipefail
 #   REPO_ROOT               - target repo dir (e.g. /workspace/ultimate-container)
 #   CODE_REPO               - git URL (https://, git@, or file://)
 #   GIT_BRANCH              - optional, e.g. "main" or "master"
-#   GIT_RESET_MODE          - "none" (default), "hard", or "soft"
+#   TEROK_INITIAL_CLONE     - request one clone into an empty workspace on first start
 #   CLONE_FROM              - optional alternate source to seed the repo (e.g. file:///git-gate/gate.git)
 #   EXTERNAL_REMOTE_URL     - optional URL for upstream repo in gatekeeping mode (added as "external" remote)
 #   GATE_REMOTE_URL         - optional URL for the host-side gate in online mode (added as "gate" remote)
 #   (bridge env vars — TEROK_SSH_SIGNER_PORT, TEROK_SSH_SIGNER_TOKEN, TEROK_TOKEN_BROKER_PORT, GH_TOKEN —
 #    are consumed by ensure-bridges.sh, sourced below)
-
-: "${GIT_RESET_MODE:=none}"
 
 : "${HOME:=/home/dev}"
 
@@ -139,19 +137,6 @@ Host *
 SSHEOF
 chmod 644 "$HOME/.ssh/config"
 
-# Reset current branch to its remote tracking counterpart.
-# Used when no specific branch is configured or the configured branch is missing.
-reset_to_current_remote() {
-  local current
-  current=$(git -C "${REPO_ROOT}" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "")
-  if [[ -n "${current}" && "${current}" != "HEAD" ]]; then
-    if git -C "${REPO_ROOT}" rev-parse --verify "origin/${current}" >/dev/null 2>&1; then
-      echo ">> resetting ${current} to origin/${current}"
-      git -C "${REPO_ROOT}" reset --hard "origin/${current}" || true
-    fi
-  fi
-}
-
 # Redact any per-container gate token embedded as Basic-Auth in a URL
 # (``http://<token>@host:port/repo``) before printing it.  The real git
 # commands below use the unredacted values; only console/log echoes are
@@ -163,210 +148,122 @@ redact_url() {
   printf '%s' "${1//:\/\/*@/://<redacted>@}"
 }
 
+# The host spends its one-shot seed grant before launch. Podman replays
+# the launch environment on every start, so latch the clone attempt in
+# this container's private home *before* doing any Git work. Neither a
+# missing .git nor a file in the workspace grants permission to clone.
+initial_clone() {
+  local attempt="${HOME}/.terok-clone-attempted" error
+  [[ "${TEROK_INITIAL_CLONE:-}" == 1 ]] || return 0
+  mkdir -m 700 "${attempt}" 2>/dev/null || return 0
+  [[ -z "$(find "${REPO_ROOT}" -mindepth 1 -maxdepth 1 -print -quit)" ]] || return 0
+
+  # Git cleans its destination on failure, including files created by
+  # other writers during the clone. Never give it the live mount.
+  local checkout="${attempt}/checkout"
+  prepare_checkout "${checkout}" || return 0
+  if [[ -f "${checkout}/.gitmodules" ]] &&
+     ! error=$(git -C "${checkout}" submodule update --init --recursive 2>&1); then
+    echo ">> WARNING: incomplete submodules: $(redact_url "${error}")" >&2
+  fi
+  if ! publish_checkout "${checkout}"; then
+    echo ">> ERROR: could not finish publishing checkout; inspect ${REPO_ROOT} and ${checkout} before retrying" >&2
+    return 1
+  fi
+}
+
+prepare_checkout() {
+  local checkout="$1" source="${CLONE_FROM:-${CODE_REPO}}" branch="${GIT_BRANCH:-}" error
+  echo ">> initial clone from $(redact_url "${source}")"
+  if [[ -n "${branch}" ]]; then
+    if error=$(git clone -b "${branch}" -- "${source}" "${checkout}" 2>&1); then
+      return 0
+    fi
+    if ! grep -Eiq "Remote branch .* not found|couldn't find remote ref" <<<"${error}"; then
+      echo ">> WARNING: initial clone failed: $(redact_url "${error}")" >&2
+      return 1
+    fi
+    # A stale gate may lack a branch already available upstream.
+    if [[ "${source}" != "${CODE_REPO}" ]] &&
+       error=$(git clone -b "${branch}" -- "${CODE_REPO}" "${checkout}" 2>&1); then
+      return 0
+    fi
+    echo ">> WARNING: branch ${branch} unavailable; cloning default branch" >&2
+  fi
+  if ! error=$(git clone -- "${source}" "${checkout}" 2>&1); then
+    echo ">> WARNING: initial clone failed: $(redact_url "${error}")" >&2
+    return 1
+  fi
+}
+
+# Preserve the mount itself. Check for intervening writes, then refuse
+# collisions on each move as well. A mount can't be replaced atomically.
+# Keep the interlock inside Git metadata, out of the tracked namespace.
+# It can only block startup, never grant a clone. Publish metadata last.
+publish_checkout() (
+  local checkout="$1" entry
+  shopt -s dotglob nullglob
+  [[ -z "$(find "${REPO_ROOT}" -mindepth 1 -maxdepth 1 -print -quit)" ]] || return 1
+  mkdir -- "${REPO_ROOT}/.git" || return 1
+  mkdir -- "${publication_lock}" || return 1
+  for entry in "${checkout}"/* "${checkout}/.git"/*; do
+    [[ "${entry}" == "${checkout}/.git" ]] && continue
+    mv -nT -- "${entry}" "${REPO_ROOT}/${entry#"${checkout}"/}" || return 1
+    [[ ! -e "${entry}" && ! -L "${entry}" ]] || return 1
+  done
+  rmdir -- "${checkout}/.git" "${checkout}" && rmdir -- "${publication_lock}"
+)
+
+# Change routing, never the checkout. Removing and re-adding a remote
+# would also discard its remote-tracking refs.
+configure_remote() {
+  local name="$1" url="$2" current
+  if current=$(git -C "${REPO_ROOT}" remote get-url --all "${name}" 2>/dev/null); then
+    if [[ "${current}" != "${url}" ]]; then
+      echo ">> fixing ${name} remote"
+      git -C "${REPO_ROOT}" config --local --replace-all "remote.${name}.url" "${url}" || return 1
+    fi
+    if [[ "$(git -C "${REPO_ROOT}" remote get-url --push --all "${name}")" != "${url}" ]]; then
+      git -C "${REPO_ROOT}" config --local --replace-all "remote.${name}.pushurl" "${url}" || return 1
+    fi
+  else
+    git -C "${REPO_ROOT}" remote add "${name}" "${url}" || return 1
+  fi
+  # Includes and URL rewrites can survive a successful local config edit.
+  current=$(git -C "${REPO_ROOT}" remote get-url --all "${name}") || return 1
+  [[ "${current}" == "${url}" ]] || return 1
+  current=$(git -C "${REPO_ROOT}" remote get-url --push --all "${name}") || return 1
+  [[ "${current}" == "${url}" ]]
+}
+
+require_remote() {
+  [[ -n "$2" ]] || return 0
+  if ! configure_remote "$1" "$2" 2>/dev/null; then
+    echo ">> ERROR: cannot verify $1 fetch and push destinations; check Git configuration and includes" >&2
+    return 1
+  fi
+}
+
+publication_lock="${REPO_ROOT:-}/.git/terok-checkout-incomplete"
+if [[ -n "${REPO_ROOT:-}" && -d "${publication_lock}" ]]; then
+  echo ">> ERROR: incomplete checkout; inspect ${REPO_ROOT} and ${HOME}/.terok-clone-attempted/checkout, then rmdir ${publication_lock} after repair" >&2
+  exit 1
+fi
+
 if [[ -n "${REPO_ROOT:-}" && -n "${CODE_REPO:-}" ]]; then
   echo ">> syncing repo $(redact_url "${CODE_REPO}") -> ${REPO_ROOT}"
-
-  # Make git happy about mounted host-owned dirs
-  if command -v git >/dev/null 2>&1; then
-    git config --global --add safe.directory "${REPO_ROOT}" || true
-  fi
-
-  # New Task Marker Protocol:
-  # -------------------------
-  # The marker file (.new-task-marker) is created by 'terok task new' to signal
-  # that this workspace should be reset to the latest remote HEAD. This handles:
-  #
-  # 1. NEW TASK: Marker exists -> clone or reset to latest HEAD, then remove marker
-  # 2. RESTARTED TASK: No marker -> fetch only, preserve local changes
-  #
-  # This ensures new tasks always start with fresh code while preserving work
-  # in progress for restarted containers. It also handles edge cases like stale
-  # workspaces from incompletely deleted tasks.
-  NEW_TASK_MARKER="${REPO_ROOT}/.new-task-marker"
-  IS_NEW_TASK=false
-  if [[ -f "${NEW_TASK_MARKER}" ]]; then
-    IS_NEW_TASK=true
-    echo ">> detected new task marker - will reset to latest HEAD"
-  fi
-
-  # Sanity-check: if .git exists on a new task (from clone cache), verify
-  # origin matches the expected repo.  The host-side seed rewrites origin
-  # to CODE_REPO, so a mismatch means the cache was stale or wrong.
-  if [[ -d "${REPO_ROOT}/.git" && "${IS_NEW_TASK}" == "true" ]]; then
-    _actual=$(git -C "${REPO_ROOT}" remote get-url origin 2>/dev/null || echo "")
-    _match=false
-    for _url in "${CODE_REPO}" "${CLONE_FROM:-}"; do
-      [[ -z "${_url}" ]] && continue
-      [[ "${_actual}" == "${_url}" ]] && _match=true && break
-    done
-    if [[ "${_match}" != "true" ]]; then
-      echo ">> cached .git origin mismatch (got: $(redact_url "${_actual:-<none>}")); wiping for fresh clone"
-      find "${REPO_ROOT}" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
-    fi
-  fi
-
-  # Terok-managed origin must match the launch env, not whatever a previous
-  # container generation persisted into .git/config: gate URLs embed a
-  # per-task auth token, so a stale origin breaks every fetch with 403.
-  # In both security modes the invariant is the same — origin is CODE_REPO
-  # (the gate in gatekeeping mode, upstream in online mode) — and it must
-  # hold BEFORE the first fetch below.
+  initial_clone
   if [[ -d "${REPO_ROOT}/.git" ]]; then
-    CURRENT_ORIGIN=$(git -C "${REPO_ROOT}" remote get-url origin 2>/dev/null || echo "")
-    if [[ -n "${CURRENT_ORIGIN}" && "${CURRENT_ORIGIN}" != "${CODE_REPO}" ]]; then
-      echo ">> fixing origin remote (was: $(redact_url "${CURRENT_ORIGIN}"))"
-      git -C "${REPO_ROOT}" remote set-url origin "${CODE_REPO}" || true
-      git -C "${REPO_ROOT}" remote set-url --push origin "${CODE_REPO}" || true
+    git config --global --add safe.directory "${REPO_ROOT}" || true
+    require_remote external "${EXTERNAL_REMOTE_URL:-}"
+    require_remote gate "${GATE_REMOTE_URL:-}"
+    require_remote origin "${CODE_REPO}"
+    # A retained fetch refmap can target local branches. Ignore it, and
+    # never let a new origin prune refs belonging to the previous one.
+    if ! fetch_error=$(git -C "${REPO_ROOT}" fetch --no-prune --no-tags --no-recurse-submodules \
+      --refmap= origin '+refs/heads/*:refs/remotes/origin/*' 2>&1); then
+      echo ">> WARNING: fetch failed; keeping workspace: $(redact_url "${fetch_error}")" >&2
     fi
-  fi
-
-  if [[ ! -d "${REPO_ROOT}/.git" ]]; then
-    # No .git directory - perform initial clone
-    # Remove marker first so the directory is empty for git clone
-    rm -f "${NEW_TASK_MARKER}" 2>/dev/null || true
-
-    # Fresh-task invariant: workspace must be empty before first clone.
-    if [[ -n "$(find "${REPO_ROOT}" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null || true)" ]]; then
-      echo ">> ERROR: ${REPO_ROOT} is not empty before initial clone" >&2
-      find "${REPO_ROOT}" -mindepth 1 -maxdepth 1 -printf '   - %f\n' >&2 || true
-      exit 128
-    fi
-
-    SRC_REPO="${CLONE_FROM:-${CODE_REPO}}"
-    TARGET_BRANCH="${GIT_BRANCH:-}"
-
-    # Clone directly to the target branch if specified, avoiding an extra checkout step
-    CLONE_OK=false
-    if [[ -n "${TARGET_BRANCH}" ]]; then
-      echo ">> initial clone from $(redact_url "${SRC_REPO}") (branch: ${TARGET_BRANCH})"
-      CLONE_ERR_FILE="$(mktemp)"
-      if git clone --recurse-submodules -b "${TARGET_BRANCH}" "${SRC_REPO}" "${REPO_ROOT}" 2>"${CLONE_ERR_FILE}"; then
-        CLONE_OK=true
-      else
-        CLONE_RC=$?
-        if grep -Eiq "Remote branch .* not found|couldn't find remote ref" "${CLONE_ERR_FILE}"; then
-          echo ">> branch ${TARGET_BRANCH} not found, cloning default branch"
-        else
-          cat "${CLONE_ERR_FILE}" >&2
-          echo ">> ERROR: initial clone failed; aborting without fallback" >&2
-          rm -f "${CLONE_ERR_FILE}" 2>/dev/null || true
-          exit "${CLONE_RC}"
-        fi
-      fi
-      rm -f "${CLONE_ERR_FILE}" 2>/dev/null || true
-    fi
-
-    # Fallback: clone without -b (uses remote's default HEAD)
-    if [[ "${CLONE_OK}" != "true" ]]; then
-      echo ">> initial clone from $(redact_url "${SRC_REPO}")"
-      git clone --recurse-submodules "${SRC_REPO}" "${REPO_ROOT}"
-    fi
-
-    # If we cloned from a gate, repoint origin to the canonical repo for future updates
-    if [[ -n "${CLONE_FROM:-}" && "${CLONE_FROM}" != "${CODE_REPO}" ]]; then
-      git -C "${REPO_ROOT}" remote set-url origin "${CODE_REPO}" || true
-      git -C "${REPO_ROOT}" remote set-url --push origin "${CODE_REPO}" || true
-      # Fetch latest from upstream to ensure we have all refs
-      git -C "${REPO_ROOT}" fetch origin --prune || true
-      # After repointing, checkout the target branch from the new origin if specified
-      if [[ -n "${TARGET_BRANCH}" ]]; then
-        if git -C "${REPO_ROOT}" rev-parse --verify "origin/${TARGET_BRANCH}" >/dev/null 2>&1; then
-          echo ">> checking out branch ${TARGET_BRANCH}"
-          git -C "${REPO_ROOT}" checkout -B "${TARGET_BRANCH}" "origin/${TARGET_BRANCH}"
-        fi
-      fi
-    elif [[ "${CLONE_OK}" != "true" && -n "${TARGET_BRANCH}" ]]; then
-      # We cloned with default branch, try to switch to target if it exists
-      if git -C "${REPO_ROOT}" rev-parse --verify "origin/${TARGET_BRANCH}" >/dev/null 2>&1; then
-        CURRENT=$(git -C "${REPO_ROOT}" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "")
-        if [[ "${CURRENT}" != "${TARGET_BRANCH}" ]]; then
-          echo ">> checking out branch ${TARGET_BRANCH}"
-          git -C "${REPO_ROOT}" checkout -B "${TARGET_BRANCH}" "origin/${TARGET_BRANCH}"
-        fi
-      else
-        echo ">> WARNING: Branch ${TARGET_BRANCH} not found, staying on cloned default"
-      fi
-    fi
-
-  elif [[ "${IS_NEW_TASK}" == "true" ]]; then
-    # .git exists and this is a new task (marker present).
-    # Normal fast path when clone cache pre-populated the workspace.
-    echo ">> new task — updating cached workspace to latest HEAD"
-    # Fetch origin only: the "external" remote is unreachable by design
-    # (gatekeeping blocks egress) and the "gate" remote is re-added with a
-    # fresh URL further down — ``--all`` would fetch both and fail.
-    git -C "${REPO_ROOT}" fetch origin --prune
-    TARGET_BRANCH="${GIT_BRANCH:-}"
-
-    # Checkout and reset to the target branch. Use checkout -B to create/reset
-    # the local branch to track the remote.
-    reset_ok=true
-    if [[ -n "${TARGET_BRANCH}" ]]; then
-      if git -C "${REPO_ROOT}" rev-parse --verify "origin/${TARGET_BRANCH}" >/dev/null 2>&1; then
-        echo ">> checking out branch ${TARGET_BRANCH}"
-        if ! git -C "${REPO_ROOT}" checkout -B "${TARGET_BRANCH}" "origin/${TARGET_BRANCH}"; then
-          echo ">> WARNING: git checkout failed; preserving new task marker for retry"
-          reset_ok=false
-        fi
-      else
-        echo ">> WARNING: Branch origin/${TARGET_BRANCH} not found, staying on current branch"
-        reset_to_current_remote
-      fi
-    else
-      # No branch configured - reset to remote HEAD of current branch
-      reset_to_current_remote
-    fi
-    git -C "${REPO_ROOT}" clean -fd || true
-    # Remove marker only after successful checkout/reset
-    if [[ "${reset_ok}" == "true" ]]; then
-      rm -f "${NEW_TASK_MARKER}" 2>/dev/null || true
-    fi
-
-  else
-    # .git exists and no marker - this is a restarted task
-    # Only fetch updates, preserve local changes
-    echo ">> restarted task - fetching updates (preserving local changes)"
-    # origin only — see the new-task fetch above for why not ``--all``.
-    git -C "${REPO_ROOT}" fetch origin --prune
-    # Only reset if explicitly requested via GIT_RESET_MODE
-    if [[ -n "${GIT_BRANCH:-}" && "${GIT_RESET_MODE}" != "none" ]]; then
-      echo ">> git reset (${GIT_RESET_MODE}) to origin/${GIT_BRANCH}"
-      case "${GIT_RESET_MODE}" in
-        hard)
-          git -C "${REPO_ROOT}" reset --hard "origin/${GIT_BRANCH}" || true
-          ;;
-        soft)
-          git -C "${REPO_ROOT}" reset "origin/${GIT_BRANCH}" || true
-          ;;
-      esac
-    fi
-  fi
-
-  # In gatekeeping mode, optionally add an "external" remote pointing to the
-  # real upstream. This is informational only - the container cannot actually
-  # reach this URL. Useful for IDEs on the host side that want to know the
-  # canonical remote without having to track individual task clones.
-  if [[ -n "${EXTERNAL_REMOTE_URL:-}" ]]; then
-    echo ">> adding 'external' remote: ${EXTERNAL_REMOTE_URL}"
-    # Remove existing external remote if present (idempotent)
-    git -C "${REPO_ROOT}" remote remove external 2>/dev/null || true
-    git -C "${REPO_ROOT}" remote add external "${EXTERNAL_REMOTE_URL}"
-  fi
-
-  # In online mode, surface the host-side gate as a "gate" remote so the
-  # agent can push WIP branches host-locally without going to upstream
-  # (and so a human can review them on the host before promoting).
-  # Mirror of the EXTERNAL_REMOTE_URL block above: gatekeeping mode adds
-  # upstream as "external"; online mode adds the gate as "gate".  In
-  # gatekeeping mode the gate is already origin, so terok only sets
-  # GATE_REMOTE_URL in online mode — its absence here is the natural guard.
-  if [[ -n "${GATE_REMOTE_URL:-}" ]]; then
-    # Strip the per-task token from the printed URL — it's per-task Basic
-    # Auth credentials embedded in `http://<token>@host:port/repo`.  The
-    # actual git command below uses the unredacted URL.
-    echo ">> adding 'gate' remote: ${GATE_REMOTE_URL/:\/\/*@/://<token>@}"
-    git -C "${REPO_ROOT}" remote remove gate 2>/dev/null || true
-    git -C "${REPO_ROOT}" remote add gate "${GATE_REMOTE_URL}"
   fi
 
   # Check gate staleness (informational only)

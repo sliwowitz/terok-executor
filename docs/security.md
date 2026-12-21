@@ -130,10 +130,39 @@ channels. Other task state and vendor files remain isolated copies in sealed
 mode. Atomic host publication is visible through directory mounts; an individual
 file mount would retain an obsolete inode.
 
+### Workspace initialization
+
+The host clone cache is for newly allocated, exclusively owned directories
+before mounting. Standalone `--workspace` paths may already be mounted
+elsewhere and are never replaced with a cache directory.
+
+The caller requests one initialization attempt for an unseeded workspace.
+Git clones privately so that its failure cleanup cannot delete concurrent
+writes. Publication preserves the mount and refuses to overwrite a file.
+If the gate lacks the requested branch, initialization tries upstream
+before warning and falling back to the default branch.
+Neither an origin change nor a workspace file authorizes replacement. Later
+starts update managed remotes and fetch without switching branches or cleaning
+the checkout. An unreachable remote emits a warning, not a startup failure.
+Startup readiness does not guarantee a checkout, even for headless commands.
+
+Two local failures **do** block startup:
+
+- Publishing a private clone into a mount takes multiple moves. Until the last
+  move succeeds, an empty `.git/terok-checkout-incomplete` directory in the mount
+  prevents startup, including after recreation. Inspect both the workspace and
+  the original container's `~/.terok-clone-attempted/checkout` before replacing
+  that container. Reconcile the files manually, then remove the empty directory
+  with `rmdir`. This never grants another clone.
+- Each managed remote must have exactly the requested fetch and push
+  destination. If local config cannot be updated, or a Git include or URL
+  rewrite leaves another destination active, fix the configuration before
+  retrying. Startup never edits included files.
+
 ### Upgrade requirements
 
 Rebuild the agent and project images and recreate retained task containers.
-Restarting cannot replace their old writable-input mounts. Old images and
+Restarting cannot replace their old writable-input mounts or unsafe Git init script. Old images and
 containers fail with an actionable recreation error. Shared vendor settings and
 sessions can be retained, but symlinked or hardlinked host-consumed files must be
 replaced with ordinary files. There is no unsafe one-time migration exception.

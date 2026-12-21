@@ -34,7 +34,10 @@ RUN set -eux; \
 
 {{ bridge_install }}
 
+COPY --chmod=0755 scripts/init-ssh-and-repo.sh /usr/local/bin/
+LABEL {{ inputs_protocol_label }}="{{ inputs_protocol }}"
+
 USER dev
 ENV HOME=/home/dev
 WORKDIR /workspace
-# No CMD: reuse init-ssh-and-repo.sh from L0 base image
+# Inherit the L0 CMD, with the current init script.

@@ -23,7 +23,6 @@ FROM ${BASE_IMAGE}
 
 ENV {% if family == "deb" %}DEBIAN_FRONTEND=noninteractive \
     {% endif %}REPO_ROOT="/workspace" \
-    GIT_RESET_MODE="none" \
     LANG="en_US.UTF-8" \
     LC_ALL="en_US.UTF-8" \
     LANGUAGE="en_US:en" \

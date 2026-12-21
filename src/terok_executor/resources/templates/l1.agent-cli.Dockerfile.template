@@ -85,9 +85,8 @@ COPY help.d/ /usr/local/share/terok/help.d/
 COPY agent-protocols.json {{ agent_protocols_path }}
 COPY provider-protocols.json {{ provider_protocols_path }}
 
-# Always-on Terok scripts (environment helpers, banner, and updaters). L1 owns
-# the readiness checkpoint because L1 installs its generator. Add the call to
-# an old L0 init script. Current L0 init scripts already contain the call.
+# L1 owns the task input protocol. Install its safe init even on a cached
+# L0 that still treats a workspace marker as permission to wipe the checkout.
 RUN set -eux; \
     cp /tmp/terok-scripts/terok-env-git-identity.sh /usr/local/share/terok/; \
     cp /tmp/terok-scripts/terok-acp-env.sh /usr/local/share/terok/; \
@@ -99,11 +98,7 @@ RUN set -eux; \
     cp /tmp/terok-scripts/providers /usr/local/bin/providers; \
     cp /tmp/terok-scripts/allthethings.sh /usr/local/bin/allthethings.sh; \
     cp /tmp/terok-scripts/update-all-the-things /usr/local/bin/update-all-the-things; \
-    if ! grep -qE '^[[:space:]]*terok-agents( |$)' /usr/local/bin/init-ssh-and-repo.sh; then \
-      sed -i '/^echo ">> init complete"$/i terok-agents || true' \
-        /usr/local/bin/init-ssh-and-repo.sh; \
-    fi; \
-    grep -qE '^[[:space:]]*terok-agents( |$)' /usr/local/bin/init-ssh-and-repo.sh; \
+    install -m 0755 /tmp/terok-scripts/init-ssh-and-repo.sh /usr/local/bin/; \
     chmod +x /usr/local/share/terok/terok-env-git-identity.sh \
              /usr/local/share/terok/terok-acp-env.sh \
              /usr/local/share/terok/terok-trust-workspace.py \

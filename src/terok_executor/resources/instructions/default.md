@@ -4,7 +4,7 @@ You are running inside an isolated Podman container managed by terok.
 
 ## Workspace
 
-- `/workspace/` — Git repository checkout (your working directory)
+- `/workspace/` — Your working directory. Git setup is best-effort; check the checkout before working if the remote was unavailable.
 - `/home/dev/` — Your home directory (uid 1000)
 - The container IS the security boundary — you have full filesystem access within it.
 

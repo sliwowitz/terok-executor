@@ -93,6 +93,35 @@ class TestProvisionWorkspace:
         assert provision.code_repo == "https://github.com/user/repo.git"
         assert provision.gate_token is None
 
+    @pytest.mark.parametrize("existing_checkout", [False, True])
+    def test_standalone_mount_is_not_a_private_cache_destination(
+        self, tmp_path: Path, existing_checkout: bool
+    ) -> None:
+        """A caller-supplied directory could already be mounted by another container."""
+        runner = AgentRunner(sandbox=_mock_sandbox())
+        workspace = tmp_path / "workspace"
+        workspace.mkdir()
+        if existing_checkout:
+            (workspace / ".git").mkdir()
+        with patch("terok_executor.container.cache.seed_workspace_from_clone_cache") as seed:
+            provision = runner._provision_workspace(
+                workspace=workspace, repo=tmp_path.as_uri(), gate=False
+            )
+        seed.assert_not_called()
+        assert provision.host_dir == workspace
+        assert provision.code_repo == tmp_path.as_uri()
+
+    def test_nonempty_mount_without_checkout_requires_omitting_repo(self, tmp_path: Path) -> None:
+        """Do not silently run an agent on unrelated files instead of the requested repo."""
+        runner = AgentRunner(sandbox=_mock_sandbox())
+        notes = tmp_path / "notes"
+        notes.write_text("keep")
+        with pytest.raises(SystemExit, match="nonempty"):
+            runner._provision_workspace(workspace=tmp_path, repo=tmp_path.as_uri(), gate=False)
+        provision = runner._provision_workspace(workspace=tmp_path, repo=None, gate=False)
+        assert provision.host_dir == tmp_path
+        assert notes.read_text() == "keep"
+
 
 class TestTaskId:
     """Verify task ID generation."""
@@ -413,7 +442,7 @@ class TestAgentRunner:
         spec = sandbox.run.call_args[0][0]
         cmd_str = " ".join(spec.command)
         assert "init-ssh-and-repo.sh" in cmd_str
-        assert "__CLI_READY__" in cmd_str
+        assert "init-ssh-and-repo.sh && echo __CLI_READY__ && tail" in cmd_str
 
     def test_direct_credential_keys_by_default_provider(self) -> None:
         """A tool with a default provider loads its credential by the provider key."""
@@ -764,6 +793,26 @@ class TestLaunchPrepared:
         assert cname == "terok-demo"
         sandbox.run.assert_called_once()
         assert sandbox.run.call_args.args[0].wayland == wayland
+
+    def test_rejects_unsafe_repo_image_even_without_task_inputs(self, tmp_path: Path) -> None:
+        """A sidecar with a repo must never run the old destructive init script."""
+        from terok_executor.container.build import BuildError
+
+        sandbox = _mock_sandbox()
+        sandbox.runtime.image.return_value.inspect.return_value = ImageInspection(
+            id="old-image", labels={INPUTS_PROTOCOL_LABEL: "1"}
+        )
+        with pytest.raises(BuildError, match="safe workspace initialization"):
+            AgentRunner(sandbox=sandbox).launch_prepared(
+                broker_context=BrokerContext("project", "task", "default"),
+                env={"CODE_REPO": tmp_path.as_uri()},
+                volumes=[],
+                image="sidecar:old",
+                command=["bash"],
+                name="sidecar",
+                task_dir=tmp_path,
+            )
+        sandbox.run.assert_not_called()
 
     def test_builds_runspec_from_args(self, tmp_path: Path) -> None:
         """Each kwarg maps to the matching RunSpec field."""
@@ -1648,7 +1697,6 @@ class TestGateIntegration:
         with (
             patch.object(runner, "_ensure_sidecar_image", return_value="terok-l1-sidecar:test"),
             patch.object(runner, "_direct_credential_env", return_value={"GITHUB_TOKEN": "ghp"}),
-            patch("terok_executor.container.runner._seed_from_cache"),
             patch.object(
                 runner,
                 "_setup_gate",
