@@ -7,6 +7,15 @@ You are running inside an isolated Podman container managed by terok.
 - `/workspace/` — Your working directory. Git setup is best-effort; check the checkout before working if the remote was unavailable.
 - `/home/dev/` — Your home directory (uid 1000)
 - The container IS the security boundary — you have full filesystem access within it.
+{% if has_shared_dir %}
+
+## Sharing files with the operator
+
+Save standalone deliverables such as reports and archives under
+`$TEROK_SHARED_DIR/$TASK_ID/`. Create the directory as needed. The host
+and other tasks can read and modify these files. Do not put secrets there.
+Verify each file exists and report its actual path, not a `sandbox:` link.
+{% endif %}
 
 ## Privileges
 

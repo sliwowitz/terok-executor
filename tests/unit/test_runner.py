@@ -632,6 +632,8 @@ class TestAgentRunner:
         spec = sandbox.run.call_args[0][0]
         assert spec.env["TEROK_SHARED_DIR"] == "/data"
         assert any(v.host_path == shared and v.container_path == "/data" for v in spec.volumes)
+        instructions = agent_input_dir(spec.task_dir) / "instructions.md"
+        assert "$TEROK_SHARED_DIR/$TASK_ID/" in instructions.read_text()
 
 
 @pytest.fixture

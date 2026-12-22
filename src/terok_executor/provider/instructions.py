@@ -35,6 +35,7 @@ def resolve_instructions(
     project_root: Path | None = None,
     *,
     family: str | None = None,
+    has_shared_dir: bool = False,
 ) -> str:
     """Resolve instructions from a merged config dict.
 
@@ -46,7 +47,8 @@ def resolve_instructions(
 
     *family* is the task image's package family (``"deb"``/``"rpm"``, or
     ``None`` when unknown) — wherever the bundled default is used, its
-    package-manager guidance is rendered for that family.
+    package-manager guidance is rendered for that family. Set *has_shared_dir*
+    when the task mounts a directory for sharing files with the operator.
 
     After resolving the YAML value, appends the contents of
     ``project_root/instructions.md`` (if it exists and is non-empty).
@@ -56,7 +58,7 @@ def resolve_instructions(
     from .providers import resolve_agent_value
 
     val = config.get("instructions")
-    default = bundled_default_instructions(family)
+    default = bundled_default_instructions(family, has_shared_dir=has_shared_dir)
 
     if val is None:
         base = default
@@ -99,8 +101,8 @@ def has_custom_instructions(
     return bool(project_root and (project_root / "instructions.md").is_file())
 
 
-def bundled_default_instructions(family: str | None = None) -> str:
-    """Render the bundled default instructions for a package *family*.
+def bundled_default_instructions(family: str | None = None, *, has_shared_dir: bool = False) -> str:
+    """Render the bundled instructions for the image family and available mounts.
 
     The bundled ``default.md`` is a Jinja2 template branching on *family*,
     like the Dockerfile templates: package-manager guidance renders as
@@ -118,7 +120,9 @@ def bundled_default_instructions(family: str | None = None) -> str:
         keep_trailing_newline=True,
         autoescape=False,
     )
-    return env.from_string(ref.read_text(encoding="utf-8")).render(family=family)
+    return env.from_string(ref.read_text(encoding="utf-8")).render(
+        family=family, has_shared_dir=has_shared_dir
+    )
 
 
 # ── Private helpers ──────────────────────────────────────────────────────
