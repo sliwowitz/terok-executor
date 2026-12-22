@@ -122,6 +122,16 @@ class TestResolveInstructions:
         assert text.startswith("Project preamble.")
         assert "sudo dnf install" in text
 
+    def test_share_guidance_only_in_inherited_defaults_with_a_mount(self) -> None:
+        """Only tasks with a shared directory get a destination for deliverables."""
+        assert "TEROK_SHARED_DIR" not in DEFAULT_INSTRUCTIONS
+        text = resolve_instructions(
+            {"instructions": ["_inherit", "Project notes."]}, "codex", has_shared_dir=True
+        )
+        assert "$TEROK_SHARED_DIR/$TASK_ID/" in text
+        assert text.endswith("Project notes.")
+        assert resolve_instructions({"instructions": []}, "codex", has_shared_dir=True) == ""
+
 
 class TestFileAppend:
     """Tests for standalone instructions.md file append behavior."""

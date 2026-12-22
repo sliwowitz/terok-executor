@@ -1058,6 +1058,7 @@ class AgentRunner:
                 prompt=prompt,
                 mounts_base=mounts_base,
                 project_root=provision.source_dir or provision.host_dir,
+                has_shared_dir=shared_dir is not None,
             )
 
             spec_kwargs: dict = {
@@ -1361,6 +1362,7 @@ class AgentRunner:
         instructions: str | None = None,
         mounts_base: Path,
         project_root: Path | None = None,
+        has_shared_dir: bool,
     ) -> Path:
         """Prepare the agent-config directory for a task.
 
@@ -1376,6 +1378,7 @@ class AgentRunner:
             agent,
             project_root=project_root,
             family=known_family(self._base_image, self._family),
+            has_shared_dir=has_shared_dir,
         )
 
         spec = AgentConfigSpec(
