@@ -7,6 +7,7 @@
 | Claude | OAuth\*, API key | Anthropic Claude Code |
 | Codex | OAuth\* (browser or device code), API key | OpenAI Codex CLI |
 | Vibe | API key | Mistral Vibe |
+| Antigravity | Google login (experimental, exposed), API key | Google Antigravity CLI (`agy`); the login carries a Google AI Pro or Ultra plan |
 | Copilot | — | GitHub Copilot (no vault route yet) |
 | OpenCode | — (uses provider keys) | OpenCode harness; drives any authenticated OpenAI-compatible provider |
 | Pi | — (uses provider keys) | [Pi](https://pi.dev/) multi-provider harness; routes through the phantom tokens of co-installed providers |
@@ -189,10 +190,15 @@ terok-executor auth claude
 Vibe's browser sign-in needs no browser in the container: press `c` in
 its setup to show the sign-in URL and open it on any machine.
 
+Antigravity's Google login is offered only in the experimental exposed mode
+(`expose_oauth_token`) and is not stored in the vault; see
+[Limitations](vault.md#limitations). `terok-executor auth antigravity` alone
+takes an API key.
+
 Codex also has a headless device-code variant for hosts without a
 browser callback: `terok-executor auth codex --device-auth`.
 
-**Interactive API key prompt** (Vibe, Blablador, KISSKI, OpenRouter,
+**Interactive API key prompt** (Vibe, Antigravity, Blablador, KISSKI, OpenRouter,
 Opper, glab, CodeRabbit, SonarCloud) — prompts for a key on the terminal.
 No container needed.
 

@@ -23,10 +23,12 @@ from pydantic import ValidationError
 from terok_util import UnsafePathError, read_untrusted_text
 
 from .vendor_files import (
+    ANTIGRAVITY_TOKEN_FILE,
     API_KEY_FILE,
     CLAUDE_LOGIN_FILE,
     CODEX_LOGIN_FILE,
     MAX_CREDENTIAL_BYTES,
+    RawAntigravityTokenFile,
     RawApiKeyJsonFile,
     RawClaudeCredentialsFile,
     RawCodexAuthFile,
@@ -132,6 +134,23 @@ def extract_codex_oauth(base_dir: Path) -> dict:
     return out
 
 
+def extract_antigravity_oauth(base_dir: Path) -> dict:
+    """Check that Antigravity CLI finished its Google login and read the token set.
+
+    Only the exposed mode calls this: the result is never stored in the vault
+    (see ``login_exposed_only`` in the agent's ``auth:`` section).
+    """
+    cred_file = base_dir / ANTIGRAVITY_TOKEN_FILE
+    cred = load_vendor_json(RawAntigravityTokenFile, cred_file)
+    if cred is None or cred.token is None or not cred.token.refresh_token:
+        raise ValueError(f"No finished Antigravity login found in {cred_file}")
+    return {
+        "type": CRED_TYPE_OAUTH,
+        "access_token": cred.token.access_token,
+        "refresh_token": cred.token.refresh_token,
+    }
+
+
 def extract_api_key_env(base_dir: Path, filename: str = ".env", var_name: str = "") -> dict:
     """Extract an API key from a dotenv-style file (e.g. Vibe's ``.env``).
 
@@ -221,6 +240,7 @@ def extract_glab_token(base_dir: Path) -> dict:
 EXTRACTORS: dict[str, tuple] = {
     "claude": (extract_claude_oauth,),
     "codex": (extract_codex_oauth,),
+    "antigravity": (extract_antigravity_oauth,),
     "vibe": (extract_api_key_env, ".env", "MISTRAL_API_KEY"),
     "gh": (extract_gh_token,),
     "glab": (extract_glab_token,),

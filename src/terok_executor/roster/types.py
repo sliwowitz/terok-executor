@@ -363,6 +363,13 @@ class Provider:
     build is unshielded.  Empty for most providers.
     """
 
+    egress_allow_exposed: tuple[str, ...] = ()
+    """Hosts reached directly only while the binding agent's login is exposed.
+
+    Same tier as [`egress_allow`][terok_executor.roster.types.Provider.egress_allow],
+    for a login that talks to other hosts than the vault-relayed ``upstream``.
+    """
+
     opencode_config: OpenCodeProviderConfig | None = None
     """OpenCode wrapper config when a harness drives this provider (Blablador,
     KISSKI, OpenRouter).  ``None`` for native LLM providers and tool providers,

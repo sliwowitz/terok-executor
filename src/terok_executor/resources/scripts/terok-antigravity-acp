@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Jiri Vyskocil
+# SPDX-License-Identifier: Apache-2.0
+# terok:container — this file is deployed into task containers, not used on the host.
+
+# ACP wrapper for Antigravity CLI.
+#
+# Sets up per-agent git identity and unrestricted mode before exec-ing
+# Antigravity's native ACP server (``agy acp``). The agy shim selects the
+# credential; task instructions arrive as a mount over ~/.gemini/AGENTS.md.
+
+set -euo pipefail
+
+_AGENT_NAME="Antigravity"
+_AGENT_EMAIL="noreply@google.com"
+. /usr/local/share/terok/terok-acp-env.sh
+
+_args=()
+if [[ "${TEROK_UNRESTRICTED:-}" == "1" ]]; then
+    _args+=(--dangerously-skip-permissions)
+fi
+
+exec agy acp "${_args[@]}" "$@"

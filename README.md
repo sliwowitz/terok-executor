@@ -78,6 +78,7 @@ and installed with the same command without `--show`.
 | Claude Code | OAuth*, API key | Anthropic Claude Code |
 | Codex | OAuth*, API key | OpenAI Codex CLI |
 | Vibe | API key | Mistral Vibe |
+| Antigravity | Google login\*\*, API key | Google Antigravity CLI |
 | Copilot | — | GitHub Copilot (no vault route yet) |
 | OpenCode | — (uses provider keys) | Harness that drives any OpenAI-compatible provider — curated configs for Helmholtz Blablador, KISSKI AcademicCloud, OpenRouter, and Opper (each authenticated with its own API key) |
 | Pi | — (uses provider keys) | Multi-provider harness; routes through the phantom tokens of co-installed providers |
@@ -87,6 +88,9 @@ and installed with the same command without `--show`.
 | CodeRabbit | API key | CodeRabbit (sidecar tool) |
 
 \* Claude and Codex OAuth are experimental.
+
+\*\* Experimental, exposed mode only: agents in the task can read the login.
+See [Limitations](docs/vault.md#limitations).
 
 `terok-executor agents list` lists the live roster (add `--all` to
 include tools and harness-driven providers).

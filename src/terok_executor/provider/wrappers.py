@@ -425,13 +425,15 @@ def _seed_prefix(agent: Agent) -> str:
     """Return the shell-quoted argv prefix used when seeding the initial prompt.
 
     Most CLIs accept a bare positional string as the first message; OpenCode
-    routes through its ``run`` subcommand and Copilot through ``-p`` so the
-    text is interpreted as a prompt rather than a path or unrelated argument.
+    routes through its ``run`` subcommand and Copilot through ``-p`` (Antigravity:
+    ``-i``) so the text is interpreted as a prompt rather than a path or unrelated argument.
     """
     if agent.uses_opencode_instructions:
         tokens = ["run"]
     elif agent.name == "copilot":
         tokens = ["-p"]
+    elif agent.name == "antigravity":
+        tokens = ["-i"]
     else:
         tokens = []
     return "".join(f"{shlex.quote(t)} " for t in tokens)

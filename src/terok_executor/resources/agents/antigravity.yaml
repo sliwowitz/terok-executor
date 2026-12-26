@@ -1,0 +1,78 @@
+# SPDX-FileCopyrightText: 2026 Jiri Vyskocil
+# SPDX-License-Identifier: Apache-2.0
+
+roster_version: 3
+
+kind: native
+label: Antigravity
+binary: agy
+
+git_identity:
+  name: Antigravity
+  email: noreply@google.com
+
+headless:
+  prompt_flag: "-p"
+  model_flag: "--model"
+
+auto_approve:
+  flags: ["--dangerously-skip-permissions"]
+
+session:
+  supports_resume: false
+
+capabilities:
+  log_format: plain
+
+# Sign-in belongs on the host (`terok auth antigravity`), see claude.yaml.
+wrapper:
+  refuse_subcommands: [login, logout]
+
+# Two credentials, two paths:
+#
+# - Gemini API key: vault-routed through resources/providers/google.yaml. The
+#   agy shim (scripts/terok-agy) selects it when the task holds no login.
+# - Google login (AI Pro/Ultra): never enters the vault. Google's Antigravity
+#   terms prohibit using its OAuth tokens outside the official runtime
+#   (https://antigravity.google/terms), so the login works only in the
+#   experimental exposed mode, where agy itself holds and renews the token.
+protocol: gemini
+provider:
+  default: google
+  # Shadowed read-only unless exposed, so an in-task sign-in cannot write a
+  # real token into the shared mount (terok-ai/terok#873).
+  credential_file: antigravity-cli/antigravity-oauth-token-unified
+  token_env:
+    _default: GEMINI_API_KEY
+  base_url_env: GOOGLE_GEMINI_BASE_URL
+
+auth:
+  host_dir: _antigravity-config
+  container_mount: /home/dev/.gemini
+  modes: [login, api_key]
+  login_exposed_only: true
+  command: ["agy", "login", "--no-browser"]
+  banner_hint: |-
+    Antigravity will print a Google sign-in URL.
+    Open it in any browser, sign in, paste the code back, and pick your plan.
+  api_key_hint: "Get your API key at: https://aistudio.google.com/apikey"
+
+install:
+  run_as_root: |
+    RUN set -eux; \
+        cp /tmp/terok-scripts/terok-agy /usr/local/bin/agy; \
+        cp /tmp/terok-scripts/terok-antigravity-acp /usr/local/bin/terok-antigravity-acp; \
+        chmod +x /usr/local/bin/agy /usr/local/bin/terok-antigravity-acp
+  # /usr/local/bin/agy is the shim that starts this binary. The installer would
+  # put its directory first in PATH through the shell profiles, past the shim,
+  # so it runs with a throwaway HOME.
+  run_as_dev: |
+    RUN set -eux; \
+        tmp_home="$(mktemp -d)"; \
+        curl -fsSL https://antigravity.google/cli/install.sh \
+          | HOME="$tmp_home" bash -s -- --dir "$HOME/.local/share/antigravity"; \
+        rm -rf "$tmp_home"; \
+        test -x "$HOME/.local/share/antigravity/agy"
+
+help:
+  label: '  \033[36magy\033[0m        - Google Antigravity'

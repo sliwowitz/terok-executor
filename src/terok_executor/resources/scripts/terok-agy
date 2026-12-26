@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Jiri Vyskocil
+# SPDX-License-Identifier: Apache-2.0
+# terok:container — this file is deployed into task containers, not used on the host.
+
+# Starts the unmodified Antigravity CLI with the credential this task holds.
+#
+# agy uses GEMINI_API_KEY only when its settings name the Gemini API as model
+# provider. That setting must not go into ~/.gemini: the directory is shared
+# between tasks, and a task with a Google login needs the opposite. So it is
+# passed per launch: as --settings, or for `agy acp` (which has no such flag)
+# through a separate settings directory.
+#
+# A Google login wins over an API key. In the default mode its file is an
+# empty read-only shadow, so only the exposed mode can select it.
+
+set -euo pipefail
+
+_AGY="/home/dev/.local/share/antigravity/agy"
+_APP_DIR="$HOME/.gemini/antigravity-cli"
+_KEY_SETTINGS='{"modelProvider":"gemini"}'
+
+if [[ -s "$_APP_DIR/antigravity-oauth-token-unified" || -z "${GEMINI_API_KEY:-}" ]]; then
+    exec "$_AGY" "$@"
+fi
+
+case "${1:-}" in
+    acp)
+        shift
+        mkdir -p "$_APP_DIR/terok-api-key"
+        printf '%s\n' "$_KEY_SETTINGS" > "$_APP_DIR/terok-api-key/settings.json"
+        exec "$_AGY" acp --cli_dir_name terok-api-key "$@"
+        ;;
+    ""|-*) exec "$_AGY" --settings "$_KEY_SETTINGS" "$@" ;;
+    *) exec "$_AGY" "$@" ;;
+esac

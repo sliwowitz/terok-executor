@@ -67,6 +67,7 @@ class TestLoadBundledAgents:
     def test_loads_all_bundled_agents(self) -> None:
         agents = _load_bundled_agents()
         expected = {
+            "antigravity",
             "caddy",
             "claude",
             "coderabbit",
@@ -402,6 +403,7 @@ class TestLoadRegistry:
     def test_loads_all_agents(self) -> None:
         reg = load_roster()
         expected_agents = {
+            "antigravity",
             "claude",
             "codex",
             "copilot",

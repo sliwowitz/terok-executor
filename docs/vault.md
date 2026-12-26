@@ -332,6 +332,12 @@ one itself. A task created by an earlier release needs recreating first (see
 - **Codex**: ChatGPT/backend-api and realtime websocket traffic are routed
   through the token broker, but any newly added Codex-specific upstream
   surfaces still need explicit vault route coverage.
+- **Antigravity**: Only a Gemini API key is routed. [Google's
+  terms](https://antigravity.google/terms) prohibit using Antigravity's OAuth
+  tokens in third-party software outside its own runtime, so the Google login is
+  never stored in the vault: `terok auth antigravity` offers it only in the
+  experimental exposed mode. The real token then sits in the shared mount, and
+  every agent in the task can read it. It is not handed to other harnesses.
 - **Copilot**: Not proxied yet — no `provider:` binding in its YAML, so no
   vault route and no `auth` flow.
 

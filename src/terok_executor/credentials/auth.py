@@ -48,7 +48,13 @@ from terok_executor.integrations.sandbox import (
     PHANTOM_CREDENTIALS_MARKER,
 )
 
-from .vendor_files import CLAUDE_LOGIN_FILE, CODEX_LOGIN_FILE, MAX_CREDENTIAL_BYTES
+from .vendor_files import (
+    ANTIGRAVITY_SESSION_FILE,
+    ANTIGRAVITY_TOKEN_FILE,
+    CLAUDE_LOGIN_FILE,
+    CODEX_LOGIN_FILE,
+    MAX_CREDENTIAL_BYTES,
+)
 
 if TYPE_CHECKING:
     from terok_executor.roster import AgentRoster
@@ -99,6 +105,13 @@ class AuthProvider:
     port-forwarding (``extra_run_args``) dropped — the device-code flow polls a
     remote endpoint and needs no localhost callback, so it works where the
     operator can't complete the forwarded-port login."""
+
+    login_exposed_only: bool = False
+    """Whether the login's credential must never enter the vault.
+
+    For vendors that prohibit using the token outside their own runtime. The
+    login is offered only when the caller exposes the credential in the
+    container (``expose_token``); without that it is refused, not captured."""
 
     api_key_hint: str = ""
     """Hint shown when prompting for an API key (URL to get one)."""
@@ -361,7 +374,7 @@ def authenticate(
 
     # Gating: a provider's roster may declare the login, but the deployment
     # may not allow it (terok's ``allow_oauth`` + ``experimental`` gate).
-    has_login = info.supports_login and login_enabled
+    has_login = info.supports_login and login_enabled and _login_permitted(info, expose_token)
     has_api_key = info.supports_api_key
 
     # The login (and its device-code variant) runs the vendor CLI in a container;
@@ -864,6 +877,11 @@ def _prepare_login_session(
     route_refresher: Callable[[], Path] | None,
 ) -> AuthSession:
     """Build a login session with its selected roster route publisher."""
+    if not _login_permitted(provider, expose_token):
+        raise SystemExit(
+            f"The {provider.label} login cannot be stored in the vault. "
+            "It needs the experimental expose_oauth_token mode."
+        )
     _check_podman()
 
     tmpdir = tempfile.TemporaryDirectory(prefix=f"terok-auth-{provider.name}-")
@@ -957,6 +975,11 @@ def _run_auth_container(
             return  # session.cleanup() runs via __exit__ and removes the container
 
         session.capture()
+
+
+def _login_permitted(info: AuthProvider, expose_token: bool) -> bool:
+    """Whether *info*'s login may run, given where its credential would be kept."""
+    return expose_token or not info.login_exposed_only
 
 
 def _check_podman() -> None:
@@ -1288,6 +1311,30 @@ def _build_codex_shared_id_token(raw_jwt: str) -> str:
     return ".".join((_b64url({"alg": "none", "typ": "JWT"}), _b64url(safe_payload), "terok"))
 
 
+def _antigravity_oauth_mount_writer(
+    auth_dir: Path, mounts_base: Path, cred_data: dict, expose_token: bool
+) -> None:
+    """Copy Antigravity's login into its shared mount (exposed mode only).
+
+    There is no phantom variant: the login never reaches the vault
+    ([`login_exposed_only`][terok_executor.credentials.auth.AuthProvider.login_exposed_only]).
+    """
+    del cred_data
+    if not expose_token:
+        raise ValueError("an Antigravity login is only usable in exposed mode")
+    for name in (ANTIGRAVITY_TOKEN_FILE, ANTIGRAVITY_SESSION_FILE):
+        _write_bytes_nofollow(
+            mounts_base / "_antigravity-config" / name,
+            read_untrusted_bytes(auth_dir / name, max_bytes=MAX_CREDENTIAL_BYTES),
+        )
+    _out.print("[green]Google login copied to shared Antigravity config mount.[/green]")
+    _out.print(
+        "[yellow]\nNote: the Google login is EXPOSED in the shared mount."
+        "\n      Every task container can read the real token."
+        "\n      The vault does NOT protect it.[/yellow]"
+    )
+
+
 def _write_bytes_nofollow(path: Path, data: bytes) -> None:
     """Replace a regular shared credential file without following filesystem links."""
     write_untrusted_bytes(path, data)
@@ -1299,6 +1346,7 @@ def _write_bytes_nofollow(path: Path, data: bytes) -> None:
 _OAUTH_MOUNT_WRITERS: dict[str, Callable[[Path, Path, dict, bool], None]] = {
     "claude": _claude_oauth_mount_writer,
     "codex": _codex_oauth_mount_writer,
+    "antigravity": _antigravity_oauth_mount_writer,
 }
 
 

@@ -145,6 +145,28 @@ class RawCodexAuthFile(_VendorFile):
     OPENAI_API_KEY: str | None = None  # noqa: N815 - vendor's literal key name
 
 
+# ── Google (Antigravity) ──────────────────────────────────────────────────
+
+ANTIGRAVITY_TOKEN_FILE = "antigravity-cli/antigravity-oauth-token-unified"
+"""Where ``agy`` keeps its login below ``~/.gemini`` when no keyring is available."""
+
+ANTIGRAVITY_SESSION_FILE = f"{ANTIGRAVITY_TOKEN_FILE}-session"
+"""Marker beside the token file; without it ``agy`` reports "not signed in"."""
+
+
+class RawAntigravityTokenBlock(_VendorFile):
+    """``antigravity-oauth-token-unified`` → ``token`` — the login's token set."""
+
+    access_token: str = ""
+    refresh_token: str = ""
+
+
+class RawAntigravityTokenFile(_VendorFile):
+    """Top-level shape of Antigravity CLI's token file."""
+
+    token: RawAntigravityTokenBlock | None = None
+
+
 # ── Generic API-key JSON ──────────────────────────────────────────────────
 
 
@@ -298,7 +320,11 @@ def _warn_once(message: str) -> None:
 
 
 __all__ = [
+    "ANTIGRAVITY_SESSION_FILE",
+    "ANTIGRAVITY_TOKEN_FILE",
     "JsTimestamp",
+    "RawAntigravityTokenBlock",
+    "RawAntigravityTokenFile",
     "RawApiKeyJsonFile",
     "RawClaudeCredentialsFile",
     "RawClaudeOauthBlock",

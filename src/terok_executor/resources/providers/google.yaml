@@ -1,0 +1,29 @@
+# SPDX-FileCopyrightText: 2026 Jiri Vyskocil
+# SPDX-License-Identifier: Apache-2.0
+
+# Google — the Gemini API, reached with a Gemini API key. The `antigravity`
+# agent authenticates to it by default. Google rejects an API key sent as a
+# bearer token, so the key travels in `x-goog-api-key`.
+#
+# A Google login (AI Pro/Ultra) does not use this route: see
+# resources/agents/antigravity.yaml.
+
+label: Google
+upstream: https://generativelanguage.googleapis.com
+
+auth:
+  api_key:
+    header: x-goog-api-key
+    prefix: ""
+
+# What agy reaches with its own login. Open only while that login is exposed.
+egress:
+  allow_exposed:
+    - antigravity.google
+    - cloudcode-pa.googleapis.com
+    - daily-cloudcode-pa.googleapis.com
+    - oauth2.googleapis.com
+    - www.googleapis.com
+
+serves:
+  gemini: ""

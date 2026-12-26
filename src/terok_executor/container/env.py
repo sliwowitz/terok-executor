@@ -84,7 +84,8 @@ if TYPE_CHECKING:
 _logger = logging.getLogger(__name__)
 
 _INSTRUCTIONS_FILENAME = "instructions.md"
-_VIBE_INSTRUCTIONS_FILENAME = "AGENTS.md"
+_AGENTS_MD_FILENAME = "AGENTS.md"
+_AGENTS_MD_PROVIDERS = frozenset({"vibe", "antigravity"})
 
 
 # ── Vocabulary ──
@@ -542,6 +543,10 @@ def _shared_config_mounts(
             continue
 
         host_file = host_dir / m.credential_file
+        with open_untrusted_directory(host_file.parent, create=True):
+            # A nested credential's directory must exist before Podman mounts over the
+            # file: Podman would create it as the container's root, closed to the agent.
+            pass
         _clamp_credential_mode(host_file)
 
         if m.writable or m.provider in expose_credential_providers:
@@ -562,17 +567,17 @@ def _shared_config_mounts(
 def _agent_config_mounts(
     config_dir: Path, roster: AgentRoster, mounts_base: Path
 ) -> list[VolumeSpec]:
-    """Expose task configuration and Vibe's task-local system instructions.
+    """Expose task configuration and the task-local instructions of agents that need a mount.
 
-    Vibe reads its user-level ``AGENTS.md`` into system context. A private
+    Vibe and Antigravity read a user-level ``AGENTS.md`` into system context. A private
     file mount keeps instructions separate from the shared settings and
     history, without replacing the selected agent profile.
     """
     volumes = list(agent_config_volumes(config_dir))
     for mount in roster.mounts:
-        if mount.provider != "vibe":
+        if mount.provider not in _AGENTS_MD_PROVIDERS:
             continue
-        native_instructions = mounts_base / mount.host_dir / _VIBE_INSTRUCTIONS_FILENAME
+        native_instructions = mounts_base / mount.host_dir / _AGENTS_MD_FILENAME
         if native_instructions.is_file() and native_instructions.stat().st_size:
             _logger.warning(
                 "%s is masked by task instructions. Use terok's global/project instruction "
@@ -582,7 +587,7 @@ def _agent_config_mounts(
         volumes.append(
             VolumeSpec(
                 agent_input_dir(config_dir.parent) / _INSTRUCTIONS_FILENAME,
-                f"{mount.container_path}/{_VIBE_INSTRUCTIONS_FILENAME}",
+                f"{mount.container_path}/{_AGENTS_MD_FILENAME}",
                 read_only=True,
                 sharing=Sharing.PRIVATE,
             )
@@ -724,7 +729,11 @@ def _materialize_exposed_providers(
     exposed = sorted(expose_credential_providers & roster.auth_providers.keys())
     env = {EXPOSED_LOGINS_ENV: ",".join(exposed)} if exposed else {}
     for entry in exposed:
-        provider = roster.providers.get(roster.auth_providers[entry].credential_provider or entry)
+        auth_info = roster.auth_providers[entry]
+        # A login its vendor confines to its own runtime is not offered to other harnesses.
+        if auth_info.login_exposed_only:
+            continue
+        provider = roster.providers.get(auth_info.credential_provider or entry)
         if provider and provider.serves and (bearer := login_bearer(roster, mounts_base, entry)):
             _set_provider_handle(env, provider, bearer, provider.upstream)
     return env

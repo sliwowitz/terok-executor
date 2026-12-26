@@ -38,6 +38,7 @@ class TestAgentProviderRegistry:
     def test_registry_contains_expected_providers(self) -> None:
         """Registry contains exactly the expected set of bundled providers."""
         expected = {
+            "antigravity",
             "claude",
             "codex",
             "copilot",
@@ -289,12 +290,14 @@ class TestGenerateAgentWrapper:
         prepend ``run`` because their default TUI binds positional[0] to a
         cwd path.  Copilot prepends ``-p`` because its CLI documents
         ``-p <prompt>`` / stdin as the only non-interactive seed forms.
+        Antigravity rejects a bare positional and takes ``-i <prompt>``.
         Everything else (Claude, Codex, Vibe, Pi) accepts a bare positional.
         """
         bare = 'set -- "$_initial"'
         run = 'set -- run "$_initial"'
         dash_p = 'set -- -p "$_initial"'
         expected: dict[str, str] = {
+            "antigravity": 'set -- -i "$_initial"',
             "opencode": run,
             "copilot": dash_p,
             "claude": bare,

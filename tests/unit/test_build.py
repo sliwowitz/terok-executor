@@ -949,6 +949,7 @@ class TestStageScripts:
             "terok-claude-acp",
             "terok-codex-acp",
             "terok-copilot-acp",
+            "terok-antigravity-acp",
             "terok-vibe-acp",
             "terok-opencode-acp",
         ]:

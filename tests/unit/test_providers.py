@@ -34,6 +34,7 @@ from tests.constants import (
 # Agent name → the clean provider name its vault block maps to (identity for
 # names that don't rename: coderabbit, openrouter, blablador, kisski).
 _AGENT_TO_PROVIDER = {
+    "antigravity": "google",
     "claude": "anthropic",
     "codex": "openai",
     "vibe": "mistral",
@@ -46,6 +47,7 @@ _EXPECTED_PROVIDERS = {
     "anthropic",
     "openai",
     "mistral",
+    "google",
     "github",
     "gitlab",
     "sonarcloud",

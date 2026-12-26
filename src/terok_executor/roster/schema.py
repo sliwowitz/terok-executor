@@ -258,6 +258,10 @@ class RawAuth(StrictModel):
         default=False,
         description="The login has a headless device-code variant, offered in the auth prompt",
     )
+    login_exposed_only: bool = Field(
+        default=False,
+        description="The login must not enter the vault; offered only in exposed mode",
+    )
     api_key_hint: str = ""
     post_capture_state: PostCaptureState = Field(
         default_factory=dict,
@@ -295,6 +299,7 @@ class RawAuth(StrictModel):
             extra_run_args=tuple(self.extra_run_args),
             modes=tuple(self.modes),
             device_auth=self.device_auth,
+            login_exposed_only=self.login_exposed_only,
             api_key_hint=self.api_key_hint,
             post_capture_state=dict(self.post_capture_state),
         )
@@ -473,6 +478,10 @@ class RawEgress(StrictModel):
     allow: list[str] = Field(
         default_factory=list, description="Hosts allowed directly at egress (t30)"
     )
+    allow_exposed: list[str] = Field(
+        default_factory=list,
+        description="Hosts allowed at t30 only while the agent's own login is exposed",
+    )
 
 
 class RawProviderModelLimit(StrictModel):
@@ -563,6 +572,7 @@ class RawProvider(StrictModel):
             oauth_refresh=refresh,
             shared_domain=self.shared_domain,
             egress_allow=tuple(self.egress.allow) if self.egress else (),
+            egress_allow_exposed=tuple(self.egress.allow_exposed) if self.egress else (),
             serves=dict(self.serves),
             opencode_config=self.opencode.to_dataclass() if self.opencode else None,
             install_spec=self.install.to_dataclass() if self.install else None,
