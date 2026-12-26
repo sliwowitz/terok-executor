@@ -26,10 +26,11 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from terok_util import CommandDef, CommandTree
+from terok_util import ArgDef, CommandDef, CommandTree
 
 if TYPE_CHECKING:
     from terok_executor.integrations.sandbox import SandboxConfig
+    from terok_executor.roster import AgentRoster
 
 
 def _ensure_routes(cfg: SandboxConfig | None = None) -> Path:
@@ -118,7 +119,9 @@ entry treat any non-empty credential file as a leak.
 """
 
 
-def scan_leaked_credentials(mounts_base: Path) -> list[tuple[str, Path]]:
+def scan_leaked_credentials(
+    mounts_base: Path, roster: AgentRoster | None = None
+) -> list[tuple[str, Path]]:
     """Return ``(provider, host_path)`` for credential files found in shared mounts.
 
     When the vault is active, real secrets should only live in the
@@ -129,6 +132,9 @@ def scan_leaked_credentials(mounts_base: Path) -> list[tuple[str, Path]]:
     Non-empty files recognised as benign by the provider's
     `_BENIGN_CREDENTIAL_CHECKS` entry — terok-injected phantoms, or
     glab's settings-only ``config.yml`` — are skipped.
+
+    *roster* names the folders to look in; a launch passes its own, which
+    may be newer than the process-wide one.
 
     A credential file that does not exist is a definitive clean result,
     not a skipped check: an agent that ships in the image but was never
@@ -142,7 +148,7 @@ def scan_leaked_credentials(mounts_base: Path) -> list[tuple[str, Path]]:
 
     from terok_executor.roster import AgentRoster
 
-    roster = AgentRoster.shared()
+    roster = roster or AgentRoster.shared()
     base_resolved = mounts_base.resolve(strict=False)
     leaked: list[tuple[str, Path]] = []
     # Iterate the shared mounts directly: each MountDef already pairs the
@@ -190,11 +196,15 @@ def _handle_routes(*, cfg: SandboxConfig | None = None) -> None:
         print(f"Routes written to {path}")
 
 
-def _handle_clean(*, cfg: SandboxConfig | None = None) -> None:  # noqa: ARG001
-    """Remove leaked credential files from shared config mounts."""
+def _handle_clean(
+    *,
+    mounts: Path | None = None,
+    cfg: SandboxConfig | None = None,  # noqa: ARG001
+) -> None:
+    """Remove leaked credential files from the agent folders under *mounts*."""
     from terok_executor.paths import mounts_dir
 
-    leaked = scan_leaked_credentials(mounts_dir())
+    leaked = scan_leaked_credentials(mounts or mounts_dir())
     if not leaked:
         print("No leaked credential files found.")
         return
@@ -230,6 +240,13 @@ def _build_sandbox_tree() -> CommandTree:
                 name="clean",
                 help="Remove leaked credential files from shared mounts",
                 handler=_handle_clean,
+                args=(
+                    ArgDef(
+                        name="--mounts",
+                        type=Path,
+                        help="Directory of the agent folders (default: the host-wide ones)",
+                    ),
+                ),
             ),
         ),
     )

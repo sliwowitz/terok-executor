@@ -25,7 +25,9 @@ from terok_executor.credentials.auth import (
     _write_claude_credentials_file,
     load_auth_providers,
     store_api_key,
+    write_login_state,
 )
+from terok_executor.roster import AgentRoster
 from tests.constants import EXAMPLE_PROVIDER_UPSTREAM
 from tests.unit.conftest import TEST_VAULT_PASSPHRASE
 
@@ -253,6 +255,62 @@ class TestCaptureCredentials:
         stored = db.load_credential("work-project", "kisski")
         db.close()
         assert stored["key"] == "work-key"
+
+
+class TestWriteLoginState:
+    """A launch derives the login files of any folder tree from the stored credentials."""
+
+    _CLAUDE = {"type": "oauth", "access_token": "secret-a", "subscription_type": "max"}
+    _CODEX = {"type": "oauth", "access_token": "secret-b", "account_id": "account-a"}
+
+    @staticmethod
+    def _claude_plan(mounts: Path) -> str:
+        """The plan Claude reads from its folder in *mounts*."""
+        cred = json.loads((mounts / "_claude-config" / ".credentials.json").read_text())
+        return cred["claudeAiOauth"]["subscriptionType"]
+
+    def test_covers_every_agent_with_a_stored_login(self, tmp_path: Path) -> None:
+        """Both CLIs find a login without a token in it; an agent without one gets no folder."""
+        credentials = {"anthropic": self._CLAUDE, "openai": self._CODEX}
+        write_login_state(AgentRoster.shared(), credentials, tmp_path)
+        assert self._claude_plan(tmp_path) == "max"
+        codex = json.loads((tmp_path / "_codex-config" / "auth.json").read_text())
+        assert codex["tokens"]["account_id"] == "account-a"
+        assert "secret" not in "".join(p.read_text() for p in tmp_path.rglob("*") if p.is_file())
+        assert {p.name for p in tmp_path.iterdir()} == {"_claude-config", "_codex-config"}
+
+    def test_follows_a_later_login(self, tmp_path: Path) -> None:
+        """A tree written for the previous login is brought up to date, not kept."""
+        for plan in ("pro", "max"):
+            credential = {**self._CLAUDE, "subscription_type": plan}
+            write_login_state(AgentRoster.shared(), {"anthropic": credential}, tmp_path)
+            assert self._claude_plan(tmp_path) == plan
+
+    def test_an_api_key_finishes_onboarding_without_a_login_file(self, tmp_path: Path) -> None:
+        """No OAuth login, so no plan to show — but no first-run dialogue either."""
+        key = {"type": "api_key", "key": "secret-k"}
+        write_login_state(AgentRoster.shared(), {"anthropic": key}, tmp_path)
+        assert [p.name for p in (tmp_path / "_claude-config").iterdir()] == [".claude.json"]
+
+    def test_keeps_the_credential_file_of_a_named_agent(self, tmp_path: Path) -> None:
+        """An exposed login stays, and the folder still gets its onboarding."""
+        real = tmp_path / "_claude-config" / ".credentials.json"
+        real.parent.mkdir()
+        real.write_text("real")
+        write_login_state(
+            AgentRoster.shared(), {"anthropic": self._CLAUDE}, tmp_path, keep={"claude"}
+        )
+        assert real.read_text() == "real"
+        assert (real.parent / ".claude.json").is_file()
+
+    @pytest.mark.parametrize("content", ['{"half": ', '{"theme": "dark"}', "x" * (2 << 20)])
+    def test_never_touches_an_agents_own_state(self, tmp_path: Path, content: str) -> None:
+        """Half-written, not onboarded, or past the read limit: a launch leaves it and goes on."""
+        state = tmp_path / "_claude-config" / ".claude.json"
+        state.parent.mkdir()
+        state.write_text(content)
+        write_login_state(AgentRoster.shared(), {"anthropic": self._CLAUDE}, tmp_path)
+        assert state.read_text() == content
 
 
 class TestWriteClaudeCredentialsFile:

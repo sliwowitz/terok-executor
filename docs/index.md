@@ -19,8 +19,9 @@ vault that keeps secrets on the host.
 
 ## Prerequisites
 
+- Linux
 - Python 3.12+
-- Podman (rootless) — `podman machine init` on macOS
+- Podman (rootless)
 - `nft` (nftables CLI)
 
 ## Install and run

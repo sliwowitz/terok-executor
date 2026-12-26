@@ -280,6 +280,20 @@ the managed sidecar (`.terok-managed-config.json`), which keeps global
 shared config directories from retaining stale vault routing after a
 feature mode changes.
 
+### Login state of agent folders
+
+Claude and Codex read the plan and the account from a credential file in their
+own folder, and Claude its finished onboarding from `.claude.json`. Each launch
+writes the credential file from the stored credential into the folders that the
+task mounts, with a marker in place of each token, and supplies a missing
+`.claude.json`. One login therefore serves any number of folder trees.
+
+A launch does not change a credential file that holds a real credential.
+`vault clean` removes such files from the host-wide folders, and
+`vault clean --mounts DIR` from another tree. An exposed login
+(`expose_credential_providers`) is not in the vault, so it exists only in the
+tree that it was written to.
+
 ## Per-Provider Credential Extractors
 
 | Entry      | File                | Key fields                    |

@@ -152,6 +152,7 @@ depends_on = [
     "terok_executor.credentials.vendor_files",
     "terok_executor.task_files",
     "terok_executor._util",
+    "terok_executor.credentials.auth",
     "terok_executor.credentials.extractors",
     "terok_executor.credentials.vault_commands",
     "terok_executor.credentials.vault_config",

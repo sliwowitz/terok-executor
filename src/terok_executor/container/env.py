@@ -368,12 +368,6 @@ def assemble_container_env(
         disabled_providers=spec.disabled_vault_patch_providers,
         credential_set=spec.credential_set,
     )
-    volumes += _shared_config_mounts(
-        roster,
-        mounts_base,
-        expose_credential_providers=spec.expose_credential_providers,
-        inputs_dir=agent_input_dir(spec.agent_config_dir.parent),
-    )
 
     # 9. Vault
     if not caller_manages_vault:
@@ -386,8 +380,19 @@ def assemble_container_env(
                 vault_required=spec.vault_required,
                 credential_set=spec.credential_set,
                 per_container=per_container,
+                mounts_base=mounts_base,
+                expose_credential_providers=spec.expose_credential_providers,
             )
         )
+
+    # After the vault: the read-only credential snapshots copy the login files
+    # that step 9 brings up to date.
+    volumes += _shared_config_mounts(
+        roster,
+        mounts_base,
+        expose_credential_providers=spec.expose_credential_providers,
+        inputs_dir=agent_input_dir(spec.agent_config_dir.parent),
+    )
 
     # 9b. Leaked credential scan (runs regardless of caller_manages_vault —
     #     the shared mounts exist either way)
@@ -662,10 +667,12 @@ def _inject_vault_tokens(
     vault_required: bool = False,
     credential_set: str = "default",
     per_container: PerContainerResources | None = None,
+    mounts_base: Path,
+    expose_credential_providers: frozenset[str] = frozenset(),
 ) -> dict[str, str]:
     """Inject vault phantom tokens for routed providers.
 
-    Handles three orthogonal concerns:
+    Handles four orthogonal concerns:
 
     - **Auth**: picks the phantom-token env var from ``token_env`` keyed by
       the stored credential type (Phase 1).
@@ -673,6 +680,9 @@ def _inject_vault_tokens(
       every route's ``socket_env`` / ``base_url_env`` (Phase 2).
     - **SSH signer**: creates a phantom token for the SSH signer when the
       scope has registered SSH keys (Phase 3).
+    - **Login state**: brings the login files in *mounts_base* up to date
+      with the stored credentials, through
+      [`write_login_state`][terok_executor.credentials.auth.write_login_state].
 
     *credential_set* selects which vault DB namespace to query — the auth
     flow stores credentials keyed by ``(credential_set, provider)``, and
@@ -685,7 +695,9 @@ def _inject_vault_tokens(
     gates DB-level failure handling: a hard failure (terok project mode)
     versus a soft-fail to an empty dict (standalone default).
     """
+    from terok_executor.credentials.auth import write_login_state
     from terok_executor.credentials.extractors import credential_type
+    from terok_executor.credentials.vault_commands import scan_leaked_credentials
     from terok_executor.integrations.sandbox import SandboxConfig
 
     cfg = SandboxConfig()
@@ -723,11 +735,10 @@ def _inject_vault_tokens(
         if not routed and not ssh_token:
             return {}
 
-        credential_types: dict[str, str] = {}
+        credentials: dict[str, dict] = {}
         tokens: dict[str, str] = {}
         for name in routed:
-            cred = db.load_credential(credential_set, name)
-            credential_types[name] = credential_type(cred)
+            credentials[name] = db.load_credential(credential_set, name)
             tokens[name] = db.create_token(scope, task_id, credential_set, name)
 
         # Per-container port if the caller allocated one (production
@@ -745,6 +756,11 @@ def _inject_vault_tokens(
         return {}
     finally:
         db.close()
+
+    real_logins = {agent for agent, _ in scan_leaked_credentials(mounts_base, roster)}
+    write_login_state(
+        roster, credentials, mounts_base, keep=expose_credential_providers | real_logins
+    )
 
     use_socket = vault_transport == "socket"
     port = None if use_socket else allocated_port
@@ -770,7 +786,7 @@ def _inject_vault_tokens(
         if name not in routed:
             continue
 
-        stored_type = credential_types.get(name, "")
+        stored_type = credential_type(credentials[name])
         token_var = route.token_env.get(stored_type) or route.token_env.get("_default")
         if token_var:
             env[token_var] = tokens[name]
