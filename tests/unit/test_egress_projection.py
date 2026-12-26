@@ -135,6 +135,18 @@ class TestComposeEgress:
         )
         assert roster.compose_egress().provider_allow == ("a.example", "z.example")
 
+    def test_an_exposed_agent_reaches_its_provider(self) -> None:
+        """With the real credential in the container there is no vault to go through.
+
+        So the provider's hosts are allowed, not just left undenied, which
+        would keep them closed as long as the firewall is up.
+        """
+        roster = load_roster()
+        assert not {ANTHROPIC_API, ANTHROPIC_REFRESH} & set(roster.compose_egress().provider_allow)
+        exposed = roster.compose_egress(exposed_credential_providers=frozenset({"claude"}))
+        assert set(exposed.provider_allow) == {ANTHROPIC_API, ANTHROPIC_REFRESH}
+        assert not set(exposed.provider_allow) & set(exposed.deny_to_vault)
+
     def test_empty_roster_empty_projection(self) -> None:
         """An empty roster yields an empty projection, not an error."""
         assert AgentRoster().compose_egress() == EgressProjection(

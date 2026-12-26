@@ -9,6 +9,8 @@ import json
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from terok_executor.roster import AgentRoster
 
 
@@ -244,6 +246,30 @@ class TestScanLeakedCredentials:
             _handle_clean()
 
         assert not cred_file.exists()
+
+    def test_clean_works_on_the_named_folders_only(self, tmp_path) -> None:
+        """``--mounts`` cleans the tree a project keeps for itself, and leaves the host-wide one."""
+        from unittest.mock import patch
+
+        from terok_executor.credentials.vault_commands import VAULT_GROUP
+
+        leaks = []
+        for tree in ("project", "host-wide"):
+            leak = tmp_path / tree / "_claude-config" / ".credentials.json"
+            leak.parent.mkdir(parents=True)
+            leak.write_text('{"secret": true}')
+            leaks.append(leak)
+        (clean,) = (verb for verb in VAULT_GROUP.children if verb.name == "clean")
+        with patch("terok_executor.paths.mounts_dir", return_value=tmp_path / "host-wide"):
+            clean.handler(mounts=tmp_path / "project")
+        assert [leak.exists() for leak in leaks] == [False, True]
+
+    def test_clean_refuses_folders_that_are_not_there(self, tmp_path) -> None:
+        """A mistyped path is not a clean result."""
+        from terok_executor.credentials.vault_commands import _handle_clean
+
+        with pytest.raises(SystemExit, match="No such directory"):
+            _handle_clean(mounts=tmp_path / "typo")
 
     def test_clean_no_files(self, capsys) -> None:
         """Clean reports nothing when no leaked files found."""

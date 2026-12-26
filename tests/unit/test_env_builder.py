@@ -7,12 +7,19 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import re
 import stat
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
-from terok_sandbox import SandboxConfig, VolumeSpec
+from terok_sandbox import (
+    CODEX_SHARED_OAUTH_MARKER,
+    PHANTOM_CREDENTIALS_MARKER,
+    CredentialDB,
+    SandboxConfig,
+    VolumeSpec,
+)
 from terok_util import UnsafePathError
 
 from terok_executor.container.env import (
@@ -712,6 +719,162 @@ class TestVaultTokenInjection:
         assert result.env["ANTHROPIC_API_KEY"].startswith("terok-p-")
         # OAuth env var must NOT be set for API key credentials
         assert "CLAUDE_CODE_OAUTH_TOKEN" not in result.env
+
+    def test_a_new_folder_tree_gets_the_stored_login(self, workspace, envs_dir, roster, tmp_path):
+        """A tree that never saw a login shows the task the same plan as the one that did.
+
+        The credential itself stays in the vault, and the task mounts the
+        result read-only.
+        """
+        oauth = {
+            "type": "oauth",
+            "access_token": "oa-tok",
+            "refresh_token": "re-tok",
+            "subscription_type": "max",
+        }
+        cfg = _make_vault_db(tmp_path, cred_data=oauth)
+        spec = _spec(workspace, envs_dir, credential_scope="test-project")
+        with patch("terok_executor.integrations.sandbox.SandboxConfig", return_value=cfg):
+            result = assemble_container_env(spec, roster, caller_manages_vault=False)
+
+        shadow = _find_vol(result.volumes, "/home/dev/.claude/.credentials.json")
+        assert shadow.read_only
+        login = json.loads(shadow.host_path.read_text())["claudeAiOauth"]
+        assert login["subscriptionType"] == "max"
+        state = json.loads((envs_dir / "_claude-config" / ".claude.json").read_text())
+        assert state["hasCompletedOnboarding"] is True
+        written = "".join(p.read_text() for p in envs_dir.rglob("*") if p.is_file())
+        assert "oa-tok" not in written
+        assert "re-tok" not in written
+
+    @pytest.mark.parametrize(
+        ("agent", "provider", "file"),
+        [
+            pytest.param("claude", "anthropic", ".credentials.json", id="claude"),
+            pytest.param("codex", "openai", "auth.json", id="codex"),
+        ],
+    )
+    def test_each_task_mounts_a_login_file_with_a_token_of_its_own(
+        self, workspace, envs_dir, roster, tmp_path, agent, provider, file
+    ):
+        """The folder serves many tasks and names no token; the copy a task mounts names its own."""
+        cfg = _make_vault_db(
+            tmp_path, cred_name=provider, cred_data={"type": "oauth", "access_token": "oa-tok"}
+        )
+        logins = {}
+        for task_id in ("t1", "t2"):
+            config = tmp_path / task_id / "agent-config"
+            spec = _spec(workspace, envs_dir, task_id=task_id, agent_config_dir=config)
+            with patch("terok_executor.integrations.sandbox.SandboxConfig", return_value=cfg):
+                result = assemble_container_env(spec, roster, caller_manages_vault=False)
+            shadow = _find_vol(result.volumes, f"/home/dev/.{agent}/{file}")
+            assert shadow.read_only
+            logins[task_id] = shadow.host_path.read_text()
+
+        db = CredentialDB(cfg.db_path, passphrase=TEST_VAULT_PASSPHRASE)
+        for task_id, login in logins.items():
+            assert not any(
+                m in login for m in (CODEX_SHARED_OAUTH_MARKER, PHANTOM_CREDENTIALS_MARKER)
+            )
+            (token,) = set(re.findall(r"terok-p-[0-9a-f]+", login))
+            assert db.lookup_token(token) == {
+                "scope": "standalone",
+                "subject": task_id,
+                "credential_set": "default",
+                "provider": provider,
+            }
+        db.close()
+        assert "terok-p-" not in (envs_dir / f"_{agent}-config" / file).read_text()
+
+    @pytest.mark.parametrize("stored", [False, True], ids=["folder-only", "vault-too"])
+    @pytest.mark.parametrize(
+        ("agent", "provider", "file", "login"),
+        [
+            pytest.param(
+                "claude",
+                "anthropic",
+                ".credentials.json",
+                '{"claudeAiOauth": {"accessToken": "real", "refreshToken": "real-r"}}',
+                id="claude",
+            ),
+            pytest.param(
+                "codex",
+                "openai",
+                "auth.json",
+                '{"tokens": {"access_token": "real", "refresh_token": "real-r"}}',
+                id="codex",
+            ),
+        ],
+    )
+    def test_an_exposed_login_is_the_folder_itself(
+        self, workspace, envs_dir, roster, tmp_path, agent, provider, file, login, stored
+    ):
+        """The agent keeps its real login, may renew it in place, and reaches its provider.
+
+        Nothing stands between the agent and the one folder: no read-only copy, no
+        token of the vault in the file, and no deny of the provider's hosts, also when
+        the vault holds a login for the same provider.
+        """
+        oauth = {"type": "oauth", "access_token": "oa-tok"}
+        cfg = _make_vault_db(tmp_path, cred_name=provider if stored else "mistral", cred_data=oauth)
+        real = envs_dir / f"_{agent}-config" / file
+        real.parent.mkdir(parents=True)
+        real.write_text(login)
+        spec = _spec(workspace, envs_dir, expose_credential_providers=frozenset({agent}))
+        with patch("terok_executor.integrations.sandbox.SandboxConfig", return_value=cfg):
+            result = assemble_container_env(spec, roster, caller_manages_vault=False)
+
+        assert real.read_text() == login
+        folder = _find_vol(result.volumes, f"/home/dev/.{agent}")
+        assert folder.host_path == real.parent
+        assert not folder.read_only
+        assert _find_vol(result.volumes, f"/home/dev/.{agent}/{file}") is None
+        assert result.env[f"TEROK_PROVIDER_{provider.upper()}_TOKEN"] == "real"
+        hosts = roster.providers[provider].relayed_hosts()
+        assert hosts <= set(result.egress.provider_allow)
+        assert not hosts & set(result.egress.deny_to_vault)
+
+    @pytest.mark.parametrize("held", ["", '{"claudeAiOauth": {"accessToken": "real"}}'])
+    def test_the_login_files_follow_the_folder_the_launch_mounts(
+        self, workspace, envs_dir, roster, tmp_path, held
+    ):
+        """An override of the agent's folder counts from the launch that reads it.
+
+        The process-wide roster still names the old folder: neither the search
+        for a real credential nor the file written may use that one.
+        """
+        cfg = _make_vault_db(tmp_path, cred_data={"type": "oauth", "access_token": "oa-tok"})
+        claude = dataclasses.replace(roster.auth_providers["claude"], host_dir_name="_mine")
+        moved = dataclasses.replace(
+            roster,
+            _auth_providers={**roster.auth_providers, "claude": claude},
+            _mounts=tuple(
+                dataclasses.replace(m, host_dir="_mine") if m.host_dir == "_claude-config" else m
+                for m in roster.mounts
+            ),
+        )
+        file = envs_dir / "_mine" / ".credentials.json"
+        file.parent.mkdir(parents=True)
+        file.write_text(held)
+        with patch("terok_executor.integrations.sandbox.SandboxConfig", return_value=cfg):
+            assemble_container_env(_spec(workspace, envs_dir), moved, caller_manages_vault=False)
+        assert (file.read_text() == held) is bool(held)
+        assert not (envs_dir / "_claude-config").exists()
+
+    @pytest.mark.parametrize("exposed", [frozenset(), frozenset({"claude"})])
+    def test_a_launch_never_replaces_a_real_credential(
+        self, workspace, envs_dir, roster, tmp_path, exposed
+    ):
+        """Exposed by choice or left by an agent, the file is the operator's to judge."""
+        cfg = _make_vault_db(tmp_path, cred_data={"type": "oauth", "access_token": "oa-tok"})
+        real = envs_dir / "_claude-config" / ".credentials.json"
+        real.parent.mkdir(parents=True)
+        real.write_text('{"claudeAiOauth": {"accessToken": "real", "refreshToken": "real"}}')
+        before = real.read_text()
+        spec = _spec(workspace, envs_dir, expose_credential_providers=exposed)
+        with patch("terok_executor.integrations.sandbox.SandboxConfig", return_value=cfg):
+            assemble_container_env(spec, roster, caller_manages_vault=False)
+        assert real.read_text() == before
 
     def test_vault_token_creation_error_returns_empty(self, workspace, envs_dir, roster, tmp_path):
         """Token creation failure returns empty env gracefully."""

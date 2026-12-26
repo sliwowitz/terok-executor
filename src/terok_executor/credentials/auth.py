@@ -21,12 +21,14 @@ configuration in a long-running process.
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Set
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from rich.console import Console
 from terok_util import (
@@ -46,6 +48,9 @@ from terok_executor.integrations.sandbox import (
 )
 
 from .vendor_files import MAX_CREDENTIAL_BYTES
+
+if TYPE_CHECKING:
+    from terok_executor.roster import AgentRoster
 
 # Two consoles so colored success messages flow to stdout while
 # colored errors / warnings flow to stderr.  Rich auto-disables colors
@@ -491,6 +496,57 @@ def store_api_key(
         providers=providers,
         route_refresher=route_refresher,
     )
+
+
+def write_login_state(
+    roster: AgentRoster,
+    credentials: Mapping[str, dict],
+    mounts_base: Path,
+    *,
+    keep: Set[str] = frozenset(),
+) -> None:
+    """Give the agent folders under *mounts_base* what a login leaves beside the vault.
+
+    An agent reads its plan and its finished onboarding from files in its own
+    folder.  A login writes them into one tree only, while a stored credential
+    may serve several: each launch therefore derives them again, from
+    *credentials*, the stored ones by provider name.  None of it is secret.
+
+    The credential file follows the stored login, except for the agents in
+    *keep*, whose file holds a real credential.  The onboarding file belongs
+    to the agent once it exists, so a launch only supplies a missing one.
+    """
+    from .extractors import CRED_TYPE_OAUTH, credential_type
+
+    for agent, info in roster.auth_providers.items():
+        credential = credentials.get(info.credential_provider or agent)
+        if credential is None:
+            continue
+        is_oauth = credential_type(credential) == CRED_TYPE_OAUTH
+        if is_oauth and agent in _PHANTOM_LOGINS and agent not in keep:
+            _PHANTOM_LOGINS[agent](credential, mounts_base, info.host_dir_name)
+        folder = mounts_base / info.host_dir_name
+        missing = {
+            name: state
+            for name, state in info.post_capture_state.items()
+            if not os.path.lexists(folder / name)
+        }
+        if missing:
+            _apply_post_capture_state(info.host_dir_name, missing, mounts_base)
+
+
+def with_task_tokens(login: bytes, tokens: Mapping[str, str]) -> bytes:
+    """Return the content of a login file with the task's own tokens in place of the markers.
+
+    *tokens* maps each provider to the task's phantom token.  The folders that
+    hold the files may serve many tasks, so only the copy that one task mounts
+    can carry its token.  A file with a real credential has no marker, and stays
+    as it is.
+    """
+    for provider, marker in _LOGIN_MARKERS.items():
+        if token := tokens.get(provider):
+            login = login.replace(marker.encode(), token.encode())
+    return login
 
 
 # ── Private helpers ──
@@ -1050,10 +1106,9 @@ def _codex_oauth_mount_writer(
       (proxied) and also a no-harm default for tier 1 (vault stores creds
       but nothing wires the proxy yet).
     """
-    dest_dir = mounts_base / "_codex-config"
-    dest_file = dest_dir / "auth.json"
     if expose_token:
         src = auth_dir / "auth.json"
+        dest_file = mounts_base / "_codex-config" / "auth.json"
         _write_bytes_nofollow(dest_file, read_untrusted_bytes(src, max_bytes=MAX_CREDENTIAL_BYTES))
         _out.print("[green]Real auth.json copied to shared Codex config mount.[/green]")
         _out.print(
@@ -1062,7 +1117,7 @@ def _codex_oauth_mount_writer(
             "\n      The vault does NOT protect it.[/yellow]"
         )
     else:
-        _write_codex_phantom_auth_json(cred_data, dest_file)
+        _write_codex_phantom_auth_json(cred_data, mounts_base)
         _out.print("[green]Phantom auth.json written to shared Codex config mount.[/green]")
         print(
             "\nNote: Codex OAuth credential is shared across all task containers."
@@ -1087,7 +1142,9 @@ def _codex_oauth_mount_writer(
 _CODEX_PHANTOM_LAST_REFRESH = "9999-01-01T00:00:00Z"
 
 
-def _write_codex_phantom_auth_json(cred_data: dict, dest: Path) -> None:
+def _write_codex_phantom_auth_json(
+    cred_data: dict, mounts_base: Path, host_dir: str = "_codex-config"
+) -> None:
     """Write a shared synthetic ``auth.json`` without real bearer tokens.
 
     Codex's ``TokenData`` serde contract (codex-rs/login/src/token_data.rs)
@@ -1115,7 +1172,10 @@ def _write_codex_phantom_auth_json(cred_data: dict, dest: Path) -> None:
         "tokens": tokens,
         "last_refresh": _CODEX_PHANTOM_LAST_REFRESH,
     }
-    _write_bytes_nofollow(dest, (json.dumps(payload, indent=2) + "\n").encode("utf-8"))
+    _write_bytes_nofollow(
+        mounts_base / host_dir / "auth.json",
+        (json.dumps(payload, indent=2) + "\n").encode("utf-8"),
+    )
 
 
 def _build_codex_shared_id_token(raw_jwt: str) -> str:
@@ -1183,7 +1243,9 @@ _OAUTH_MOUNT_WRITERS: dict[str, Callable[[Path, Path, dict, bool], None]] = {
 }
 
 
-def _write_claude_credentials_file(cred_data: dict, mounts_base: Path) -> None:
+def _write_claude_credentials_file(
+    cred_data: dict, mounts_base: Path, host_dir: str = "_claude-config"
+) -> None:
     """Write a static ``.credentials.json`` with subscription metadata.
 
     The file lets Claude Code determine the subscription tier locally
@@ -1197,7 +1259,7 @@ def _write_claude_credentials_file(cred_data: dict, mounts_base: Path) -> None:
     """
     import json
 
-    claude_dir = mounts_base / "_claude-config"
+    claude_dir = mounts_base / host_dir
 
     creds = {
         "claudeAiOauth": {
@@ -1213,6 +1275,19 @@ def _write_claude_credentials_file(cred_data: dict, mounts_base: Path) -> None:
         claude_dir / ".credentials.json",
         (json.dumps(creds, indent=2) + "\n").encode("utf-8"),
     )
+
+
+#: Provider → the public text that stands for its token in a login file.
+_LOGIN_MARKERS = {
+    "anthropic": PHANTOM_CREDENTIALS_MARKER,
+    "openai": CODEX_SHARED_OAUTH_MARKER,
+}
+
+#: Agent name → writer of the credential file its CLI reads, without a token in it.
+_PHANTOM_LOGINS: dict[str, Callable[[dict, Path, str], None]] = {
+    "claude": _write_claude_credentials_file,
+    "codex": _write_codex_phantom_auth_json,
+}
 
 
 def _apply_post_capture_state(

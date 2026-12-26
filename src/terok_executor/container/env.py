@@ -28,6 +28,7 @@ import json
 import logging
 import os
 import stat
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
@@ -368,26 +369,32 @@ def assemble_container_env(
         disabled_providers=spec.disabled_vault_patch_providers,
         credential_set=spec.credential_set,
     )
+
+    # 9. Vault
+    task_tokens: Mapping[str, str] = {}
+    if not caller_manages_vault:
+        vault_env, task_tokens = _inject_vault_tokens(
+            roster,
+            spec.credential_scope,
+            spec.task_id,
+            vault_transport=spec.vault_transport,
+            vault_required=spec.vault_required,
+            credential_set=spec.credential_set,
+            per_container=per_container,
+            mounts_base=mounts_base,
+            expose_credential_providers=spec.expose_credential_providers,
+        )
+        env.update(vault_env)
+
+    # After the vault: the read-only credential snapshots copy the login files
+    # that step 9 brings up to date.
     volumes += _shared_config_mounts(
         roster,
         mounts_base,
         expose_credential_providers=spec.expose_credential_providers,
         inputs_dir=agent_input_dir(spec.agent_config_dir.parent),
+        task_tokens=task_tokens,
     )
-
-    # 9. Vault
-    if not caller_manages_vault:
-        env.update(
-            _inject_vault_tokens(
-                roster,
-                spec.credential_scope,
-                spec.task_id,
-                vault_transport=spec.vault_transport,
-                vault_required=spec.vault_required,
-                credential_set=spec.credential_set,
-                per_container=per_container,
-            )
-        )
 
     # 9b. Leaked credential scan (runs regardless of caller_manages_vault —
     #     the shared mounts exist either way)
@@ -475,6 +482,7 @@ def _shared_config_mounts(
     *,
     inputs_dir: Path,
     expose_credential_providers: frozenset[str] = frozenset(),
+    task_tokens: Mapping[str, str] | None = None,
 ) -> list[VolumeSpec]:
     """Derive shared volume specs from the agent roster.
 
@@ -487,8 +495,11 @@ def _shared_config_mounts(
     vendor directory must never become a bind source: a task could replace it
     with a host-target symlink after validation but before Podman resolves it.
     The snapshot protects pathname resolution; vendor content remains untrusted.
-    Missing credentials produce empty snapshots. Existing vendor credentials
-    are re-clamped owner-only because glab rejects loose permissions.
+    Missing credentials produce empty snapshots. A snapshot carries this
+    task's own token from *task_tokens* where the file has a marker, through
+    [`with_task_tokens`][terok_executor.credentials.auth.with_task_tokens].
+    Existing vendor credentials are re-clamped owner-only because glab rejects
+    loose permissions.
 
     The snapshot's mount target lies inside the shared directory.  When the
     vendor file is missing there, an empty owner-only placeholder is created
@@ -504,6 +515,8 @@ def _shared_config_mounts(
     startup (e.g. glab's ``config.yml``), so the read-only shadow would abort
     the tool — it rides the shared mount writable instead.
     """
+    from terok_executor.credentials.auth import with_task_tokens
+
     specs: list[VolumeSpec] = []
 
     for m in roster.mounts:
@@ -527,7 +540,7 @@ def _shared_config_mounts(
         except FileNotFoundError:
             credential = b""
         snapshot = inputs_dir / "credential-shadows" / m.host_dir / m.credential_file
-        write_untrusted_bytes(snapshot, credential)
+        write_untrusted_bytes(snapshot, with_task_tokens(credential, task_tokens or {}))
         _ensure_mount_point(host_file)
         container_file = f"{m.container_path}/{m.credential_file}"
         specs.append(VolumeSpec(snapshot, container_file, sharing=Sharing.PRIVATE, read_only=True))
@@ -708,10 +721,12 @@ def _inject_vault_tokens(
     vault_required: bool = False,
     credential_set: str = "default",
     per_container: PerContainerResources | None = None,
-) -> dict[str, str]:
-    """Inject vault phantom tokens for routed providers.
+    mounts_base: Path,
+    expose_credential_providers: frozenset[str] = frozenset(),
+) -> tuple[dict[str, str], dict[str, str]]:
+    """Issue vault phantom tokens for routed providers: the environment, and the tokens by provider.
 
-    Handles three orthogonal concerns:
+    Handles four orthogonal concerns:
 
     - **Auth**: picks the phantom-token env var from ``token_env`` keyed by
       the stored credential type (Phase 1).
@@ -719,6 +734,9 @@ def _inject_vault_tokens(
       every route's ``socket_env`` / ``base_url_env`` (Phase 2).
     - **SSH signer**: creates a phantom token for the SSH signer when the
       scope has registered SSH keys (Phase 3).
+    - **Login state**: brings the login files in *mounts_base* up to date
+      with the stored credentials, through
+      [`write_login_state`][terok_executor.credentials.auth.write_login_state].
 
     *credential_set* selects which vault DB namespace to query — the auth
     flow stores credentials keyed by ``(credential_set, provider)``, and
@@ -729,9 +747,11 @@ def _inject_vault_tokens(
     socket/port written into the sidecar config.  Token creation only
     needs DB access; the broker port is config-derived.  *vault_required*
     gates DB-level failure handling: a hard failure (terok project mode)
-    versus a soft-fail to an empty dict (standalone default).
+    versus a soft-fail to empty results (standalone default).
     """
+    from terok_executor.credentials.auth import write_login_state
     from terok_executor.credentials.extractors import credential_type
+    from terok_executor.credentials.vault_commands import scan_leaked_credentials
     from terok_executor.integrations.sandbox import SandboxConfig
 
     cfg = SandboxConfig()
@@ -747,7 +767,7 @@ def _inject_vault_tokens(
             raise SystemExit(
                 "Terok could not generate vault routes. Read the logs for details."
             ) from None
-        return {}
+        return {}, {}
 
     vault_routes = roster.vault_routes
     try:
@@ -756,7 +776,7 @@ def _inject_vault_tokens(
         _logger.exception("Vault DB unavailable")
         if vault_required:
             raise SystemExit("Vault DB unavailable. Check logs for details.") from None
-        return {}
+        return {}, {}
 
     try:
         stored = set(db.list_credentials(credential_set))
@@ -767,13 +787,12 @@ def _inject_vault_tokens(
         ssh_token = _load_ssh_signer_token(db, cfg, scope, task_id)
 
         if not routed and not ssh_token:
-            return {}
+            return {}, {}
 
-        credential_types: dict[str, str] = {}
+        credentials: dict[str, dict] = {}
         tokens: dict[str, str] = {}
         for name in routed:
-            cred = db.load_credential(credential_set, name)
-            credential_types[name] = credential_type(cred)
+            credentials[name] = db.load_credential(credential_set, name)
             tokens[name] = db.create_token(scope, task_id, credential_set, name)
 
         # Per-container port if the caller allocated one (production
@@ -788,9 +807,14 @@ def _inject_vault_tokens(
         _logger.exception("Vault token injection failed")
         if vault_required:
             raise SystemExit("Vault token injection failed. Check logs for details.") from None
-        return {}
+        return {}, {}
     finally:
         db.close()
+
+    real_logins = {agent for agent, _ in scan_leaked_credentials(mounts_base, roster=roster)}
+    write_login_state(
+        roster, credentials, mounts_base, keep=expose_credential_providers | real_logins
+    )
 
     use_socket = vault_transport == "socket"
     port = None if use_socket else allocated_port
@@ -816,7 +840,7 @@ def _inject_vault_tokens(
         if name not in routed:
             continue
 
-        stored_type = credential_types.get(name, "")
+        stored_type = credential_type(credentials[name])
         token_var = route.token_env.get(stored_type) or route.token_env.get("_default")
         if token_var:
             env[token_var] = tokens[name]
@@ -880,7 +904,7 @@ def _inject_vault_tokens(
                 env["TEROK_SSH_SIGNER_PORT"] = str(ssh_port)
 
     _logger.debug("Vault: injected %d env vars for %s", len(env), routed)
-    return env
+    return env, tokens
 
 
 def _load_ssh_signer_token(
