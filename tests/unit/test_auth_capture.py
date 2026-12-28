@@ -279,6 +279,15 @@ class TestWriteLoginState:
         assert "secret" not in "".join(p.read_text() for p in tmp_path.rglob("*") if p.is_file())
         assert {p.name for p in tmp_path.iterdir()} == {"_claude-config", "_codex-config"}
 
+    def test_generated_login_obeys_the_snapshot_limit(self, tmp_path: Path) -> None:
+        """Keeping the login in memory does not bypass the credential file size limit."""
+        with (
+            patch("terok_executor.credentials.auth.MAX_CREDENTIAL_BYTES", 1),
+            pytest.raises(UnsafePathError, match="exceeds"),
+        ):
+            write_login_state(AgentRoster.shared(), {"openai": self._CODEX}, tmp_path)
+        assert not (tmp_path / "_codex-config" / "auth.json").exists()
+
     def test_follows_a_later_login(self, tmp_path: Path) -> None:
         """A tree written for the previous login is brought up to date, not kept."""
         for plan in ("pro", "max"):

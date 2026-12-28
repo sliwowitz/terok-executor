@@ -504,7 +504,7 @@ def write_login_state(
     mounts_base: Path,
     *,
     keep: Set[str] = frozenset(),
-) -> None:
+) -> dict[Path, bytes]:
     """Give the agent folders under *mounts_base* what a login leaves beside the vault.
 
     An agent reads its plan and its finished onboarding from files in its own
@@ -515,16 +515,21 @@ def write_login_state(
     The credential file follows the stored login, except for the agents in
     *keep*, whose file holds a real credential.  The onboarding file belongs
     to the agent once it exists, so a launch only supplies a missing one.
+
+    Return the marker files this launch wrote, keyed by their host paths.
+    A concurrent launch can already have replaced them in the shared tree.
     """
     from .extractors import CRED_TYPE_OAUTH, credential_type
 
+    logins: dict[Path, bytes] = {}
     for agent, info in roster.auth_providers.items():
         credential = credentials.get(info.credential_provider or agent)
         if credential is None:
             continue
         is_oauth = credential_type(credential) == CRED_TYPE_OAUTH
         if is_oauth and agent in _PHANTOM_LOGINS and agent not in keep:
-            _PHANTOM_LOGINS[agent](credential, mounts_base, info.host_dir_name)
+            path, data = _PHANTOM_LOGINS[agent](credential, mounts_base, info.host_dir_name)
+            logins[path] = data
         folder = mounts_base / info.host_dir_name
         missing = {
             name: state
@@ -533,6 +538,7 @@ def write_login_state(
         }
         if missing:
             _apply_post_capture_state(info.host_dir_name, missing, mounts_base)
+    return logins
 
 
 def with_task_tokens(login: bytes, tokens: Mapping[str, str]) -> bytes:
@@ -1144,7 +1150,7 @@ _CODEX_PHANTOM_LAST_REFRESH = "9999-01-01T00:00:00Z"
 
 def _write_codex_phantom_auth_json(
     cred_data: dict, mounts_base: Path, host_dir: str = "_codex-config"
-) -> None:
+) -> tuple[Path, bytes]:
     """Write a shared synthetic ``auth.json`` without real bearer tokens.
 
     Codex's ``TokenData`` serde contract (codex-rs/login/src/token_data.rs)
@@ -1156,8 +1162,6 @@ def _write_codex_phantom_auth_json(
     replaced with the Codex-specific shared vault marker.  Inference
     rides through the vault, which substitutes the live access token.
     """
-    import json
-
     tokens: dict = {
         "id_token": _build_codex_shared_id_token(cred_data.get("id_token", "")),
         "access_token": CODEX_SHARED_OAUTH_MARKER,
@@ -1172,10 +1176,7 @@ def _write_codex_phantom_auth_json(
         "tokens": tokens,
         "last_refresh": _CODEX_PHANTOM_LAST_REFRESH,
     }
-    _write_bytes_nofollow(
-        mounts_base / host_dir / "auth.json",
-        (json.dumps(payload, indent=2) + "\n").encode("utf-8"),
-    )
+    return _write_login_json(mounts_base / host_dir / "auth.json", payload)
 
 
 def _build_codex_shared_id_token(raw_jwt: str) -> str:
@@ -1245,7 +1246,7 @@ _OAUTH_MOUNT_WRITERS: dict[str, Callable[[Path, Path, dict, bool], None]] = {
 
 def _write_claude_credentials_file(
     cred_data: dict, mounts_base: Path, host_dir: str = "_claude-config"
-) -> None:
+) -> tuple[Path, bytes]:
     """Write a static ``.credentials.json`` with subscription metadata.
 
     The file lets Claude Code determine the subscription tier locally
@@ -1257,10 +1258,6 @@ def _write_claude_credentials_file(
     Onboarding state (``.claude.json`` / ``hasCompletedOnboarding``) is
     applied separately via ``_apply_post_capture_state`` after capture.
     """
-    import json
-
-    claude_dir = mounts_base / host_dir
-
     creds = {
         "claudeAiOauth": {
             "accessToken": PHANTOM_CREDENTIALS_MARKER,
@@ -1271,10 +1268,18 @@ def _write_claude_credentials_file(
             "rateLimitTier": cred_data.get("rate_limit_tier"),
         }
     }
-    _write_bytes_nofollow(
-        claude_dir / ".credentials.json",
-        (json.dumps(creds, indent=2) + "\n").encode("utf-8"),
-    )
+    return _write_login_json(mounts_base / host_dir / ".credentials.json", creds)
+
+
+def _write_login_json(path: Path, payload: dict) -> tuple[Path, bytes]:
+    """Publish a bounded marker file and keep its exact bytes for the task snapshot."""
+    import json
+
+    data = (json.dumps(payload, indent=2) + "\n").encode("utf-8")
+    if len(data) > MAX_CREDENTIAL_BYTES:
+        raise UnsafePathError(f"File exceeds {MAX_CREDENTIAL_BYTES} bytes: {path}")
+    _write_bytes_nofollow(path, data)
+    return path, data
 
 
 #: Provider → the public text that stands for its token in a login file.
@@ -1284,7 +1289,7 @@ _LOGIN_MARKERS = {
 }
 
 #: Agent name → writer of the credential file its CLI reads, without a token in it.
-_PHANTOM_LOGINS: dict[str, Callable[[dict, Path, str], None]] = {
+_PHANTOM_LOGINS: dict[str, Callable[[dict, Path, str], tuple[Path, bytes]]] = {
     "claude": _write_claude_credentials_file,
     "codex": _write_codex_phantom_auth_json,
 }

@@ -786,6 +786,48 @@ class TestVaultTokenInjection:
         db.close()
         assert "terok-p-" not in (envs_dir / f"_{agent}-config" / file).read_text()
 
+    def test_interleaved_launches_keep_their_own_account_and_token(
+        self, workspace, envs_dir, roster, tmp_path
+    ):
+        """A second launch can replace the shared login before the first task snapshots it."""
+        for account in ("first", "second"):
+            cfg = _make_vault_db(
+                tmp_path,
+                cred_name="openai",
+                credential_set=account,
+                cred_data={"type": "oauth", "account_id": account, "access_token": "oa-tok"},
+            )
+
+        def launch(account):
+            spec = _spec(
+                workspace,
+                envs_dir,
+                task_id=account,
+                credential_set=account,
+                agent_config_dir=tmp_path / account / "agent-config",
+            )
+            result = assemble_container_env(spec, roster, caller_manages_vault=False)
+            shadow = _find_vol(result.volumes, "/home/dev/.codex/auth.json")
+            return json.loads(shadow.host_path.read_text())["tokens"]
+
+        def snapshot(*args, **kwargs):
+            if kwargs["inputs_dir"].parent.name == "first":
+                assert launch("second")["account_id"] == "second"
+            return _shared_config_mounts(*args, **kwargs)
+
+        with (
+            patch("terok_executor.integrations.sandbox.SandboxConfig", return_value=cfg),
+            patch("terok_executor.container.env._shared_config_mounts", side_effect=snapshot),
+        ):
+            tokens = launch("first")
+
+        assert tokens["account_id"] == "first"
+        db = CredentialDB(cfg.db_path, passphrase=TEST_VAULT_PASSPHRASE)
+        try:
+            assert db.lookup_token(tokens["access_token"])["credential_set"] == "first"
+        finally:
+            db.close()
+
     @pytest.mark.parametrize("stored", [False, True], ids=["folder-only", "vault-too"])
     @pytest.mark.parametrize(
         ("agent", "provider", "file", "login"),
