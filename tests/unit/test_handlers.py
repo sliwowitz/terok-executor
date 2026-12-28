@@ -28,7 +28,7 @@ from terok_executor.commands import (
     _handle_stop,
     _remove_images,
 )
-from terok_executor.container.build import ImageSet
+from terok_executor.container.build import BuildError, ImageBuilder, ImageSet
 
 # ── _handle_auth ────────────────────────────────────────────
 
@@ -94,6 +94,21 @@ def test_handle_build_routes_through_image_builder() -> None:
         _handle_build(base="fedora:44", family="rpm", agents="claude", sidecar=False)
     cls.assert_called_once_with("fedora:44", family="rpm")
     cls.return_value.build_base.assert_called_once()
+
+
+@pytest.mark.parametrize("first_run", [False, True])
+def test_build_failure_reaches_the_operator_without_a_prompt(first_run: bool) -> None:
+    """Unattended builds report the actual image failure, including during setup."""
+    with (
+        mock.patch.object(ImageBuilder, "build_base", side_effect=BuildError("L1 failed")),
+        mock.patch("builtins.input") as prompt,
+        pytest.raises(SystemExit, match="L1 failed"),
+    ):
+        if first_run:
+            _build_images_with_banner("fedora:44", None)
+        else:
+            _handle_build(agents="opencode", rebuild=True)
+    prompt.assert_not_called()
 
 
 def test_handle_build_sidecar_flag_builds_sidecar() -> None:
