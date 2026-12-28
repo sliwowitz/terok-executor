@@ -345,6 +345,36 @@ class TestBuildProjectImage:
 class TestBuildBaseImages:
     """Verify build_base_images orchestration with mocked podman."""
 
+    @pytest.mark.parametrize(
+        ("agents", "cached", "notice"),
+        [
+            (("blablador",), False, True),
+            (("claude",), False, False),
+            (("opencode",), True, False),
+        ],
+    )
+    def test_versioned_mount_notice(
+        self,
+        agents: tuple[str, ...],
+        cached: bool,
+        notice: bool,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        """Report versioned mounts only when building an image that includes them."""
+        from unittest.mock import patch
+
+        with (
+            patch("terok_executor.container.build._image_exists", return_value=cached),
+            patch("terok_executor.container.build.build_project_image"),
+        ):
+            build_base_images(agents=agents)
+
+        output = capsys.readouterr().out
+        if notice:
+            assert "Versioned shared mounts: opencode (.g1)" in output
+        else:
+            assert "Versioned shared mounts" not in output
+
     def test_skips_when_images_exist(self) -> None:
         from unittest.mock import patch
 

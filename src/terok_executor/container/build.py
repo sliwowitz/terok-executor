@@ -248,36 +248,6 @@ class ImageBuilder:
 
     # ── Build operations ───────────────────────────────
 
-    def storage_transition_warning(
-        self,
-        mounts: Path,
-        agents: str | tuple[str, ...] = "all",
-        *,
-        rebuild: bool = False,
-    ) -> str | None:
-        """Describe a first switch to fresh storage, accounting for an older cached L1."""
-        from terok_executor.integrations.sandbox import PodmanRuntime, RuntimeInspectionError
-        from terok_executor.roster import AgentRoster
-
-        roster = AgentRoster.shared()
-        selected = roster.resolve_selection(agents)
-        affected = roster.storage_transitions(mounts, frozenset(selected))
-        if affected and not rebuild and _image_exists(self.l0_tag):
-            try:
-                cached = PodmanRuntime().image(self.l1_tag(selected)).inspect()
-            except RuntimeInspectionError as exc:
-                raise BuildError(str(exc)) from exc
-            if cached is not None:
-                affected = roster.for_image(cached.labels).storage_transitions(
-                    mounts, frozenset(selected)
-                )
-        if not affected:
-            return None
-        return (
-            f"Separate storage for {', '.join(affected)}: new tasks using this image "
-            "start with empty settings and history. Existing tasks keep their original data."
-        )
-
     def build_base(
         self,
         *,
@@ -631,7 +601,8 @@ def build_base_images(
     _check_podman()
 
     base_image = _normalize_base_image(base_image)
-    selected = AgentRoster.shared().resolve_selection(agents)
+    roster = AgentRoster.shared()
+    selected = roster.resolve_selection(agents)
 
     l0_tag = l0_image_tag(base_image)
     l1_tag = l1_image_tag(base_image, selected)
@@ -714,6 +685,13 @@ def build_base_images(
         if own_tmp:
             shutil.rmtree(context, ignore_errors=True)
 
+    generations = roster.storage_generations
+    versioned = [f"{name} (.g{generations[name]})" for name in selected if generations[name]]
+    if versioned:
+        print(
+            f"Versioned shared mounts: {', '.join(versioned)}. "
+            "Files from earlier generations are neither moved nor copied."
+        )
     return ImageSet(l0=l0_tag, l1=l1_tag)
 
 

@@ -38,7 +38,7 @@ from terok_executor.integrations.sandbox import DoctorCheck, SandboxConfig
 from terok_executor.provider.providers import Agent
 
 from .schema import RawAgentYaml, RawProvider, RawProviderBinding, VaultRouteEntry
-from .storage import directory_name, has_previous_state, image_generations
+from .storage import directory_name, image_generations
 from .types import (
     EgressProjection,
     HelpSpec,
@@ -260,7 +260,7 @@ class AgentRoster:
         return dict(self._active_generations)
 
     def for_image(self, labels: Mapping[str, str]) -> AgentRoster:
-        """Bind this roster to an image's storage formats before preparing its mounts."""
+        """Select an image's storage layout before preparing its mounts."""
         return replace(
             self, _image_generations=image_generations(labels, self._storage_generations)
         )
@@ -272,17 +272,6 @@ class AgentRoster:
                 return self._host_dir(name, mount.storage_owner)
         raise ValueError(f"Unknown shared mount {name!r} in this image")
 
-    def storage_transitions(self, mounts_base: Path, selection: frozenset[str]) -> tuple[str, ...]:
-        """Name selected agents that will start fresh while an older format still contains data."""
-        transitions = []
-        for name in sorted(selection):
-            generation = self._active_generations.get(name, 0)
-            names = [m.host_dir for m in self._mounts if m.storage_owner == name]
-            if has_previous_state(mounts_base, names, generation):
-                agent = self._agents.get(name) or self._auth_providers.get(name)
-                transitions.append(agent.label if agent else name)
-        return tuple(transitions)
-
     def _has_storage(self, owner: str) -> bool:
         """Do not expose a legacy store for an uninstalled generation-aware agent."""
         return (
@@ -292,12 +281,12 @@ class AgentRoster:
         )
 
     def _host_dir(self, name: str, owner: str) -> str:
-        """Resolve one logical directory in the format claimed by its owner."""
+        """Resolve one logical directory in its owner's storage generation."""
         return directory_name(name, self._active_generations.get(owner, 0))
 
     @property
     def _active_generations(self) -> dict[str, int]:
-        """Build-time formats, replaced wholesale by actual image claims at launch."""
+        """Build-time generations, replaced by the image's own choices at launch."""
         return (
             self._storage_generations
             if self._image_generations is None
