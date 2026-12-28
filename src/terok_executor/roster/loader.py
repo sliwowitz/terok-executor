@@ -25,6 +25,7 @@ import os
 import re
 import sys
 import tempfile
+from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from pathlib import Path
@@ -37,6 +38,7 @@ from terok_executor.integrations.sandbox import DoctorCheck, SandboxConfig
 from terok_executor.provider.providers import Agent
 
 from .schema import RawAgentYaml, RawProvider, RawProviderBinding, VaultRouteEntry
+from .storage import directory_name, has_previous_state, image_generations
 from .types import (
     EgressProjection,
     HelpSpec,
@@ -87,6 +89,8 @@ class AgentRoster:
     _installs: dict[str, InstallSpec] = field(default_factory=dict)
     _helps: dict[str, HelpSpec] = field(default_factory=dict)
     _mounts: tuple[MountDef, ...] = ()
+    _storage_generations: dict[str, int] = field(default_factory=dict)
+    _image_generations: dict[str, int] | None = None
     _agent_names: tuple[str, ...] = ()
     _all_names: tuple[str, ...] = ()
     _web_ingress: frozenset[str] = frozenset()
@@ -111,7 +115,11 @@ class AgentRoster:
     @property
     def auth_providers(self) -> dict[str, AuthProvider]:
         """All auth providers (agents + tools with ``auth:`` section)."""
-        return dict(self._auth_providers)
+        return {
+            name: replace(auth, host_dir_name=self._host_dir(auth.host_dir_name, name))
+            for name, auth in self._auth_providers.items()
+            if self._has_storage(name)
+        }
 
     @property
     def vault_routes(self) -> dict[str, VaultRoute]:
@@ -240,7 +248,61 @@ class AgentRoster:
         Deduplicated by ``host_dir`` — if auth and mounts define the same
         directory, only one entry is returned.
         """
-        return self._mounts
+        return tuple(
+            replace(mount, host_dir=self._host_dir(mount.host_dir, mount.storage_owner))
+            for mount in self._mounts
+            if self._has_storage(mount.storage_owner)
+        )
+
+    @property
+    def storage_generations(self) -> dict[str, int]:
+        """Storage generations requested by this image, or by the current build roster."""
+        return dict(self._active_generations)
+
+    def for_image(self, labels: Mapping[str, str]) -> AgentRoster:
+        """Bind this roster to an image's storage formats before preparing its mounts."""
+        return replace(
+            self, _image_generations=image_generations(labels, self._storage_generations)
+        )
+
+    def mount_host_dir(self, name: str) -> str:
+        """Resolve a declared mount's original name to its backing directory in this roster."""
+        for mount in self._mounts:
+            if mount.host_dir == name and self._has_storage(mount.storage_owner):
+                return self._host_dir(name, mount.storage_owner)
+        raise ValueError(f"Unknown shared mount {name!r} in this image")
+
+    def storage_transitions(self, mounts_base: Path, selection: frozenset[str]) -> tuple[str, ...]:
+        """Name selected agents that will start fresh while an older format still contains data."""
+        transitions = []
+        for name in sorted(selection):
+            generation = self._active_generations.get(name, 0)
+            names = [m.host_dir for m in self._mounts if m.storage_owner == name]
+            if has_previous_state(mounts_base, names, generation):
+                agent = self._agents.get(name) or self._auth_providers.get(name)
+                transitions.append(agent.label if agent else name)
+        return tuple(transitions)
+
+    def _has_storage(self, owner: str) -> bool:
+        """Do not expose a legacy store for an uninstalled generation-aware agent."""
+        return (
+            self._image_generations is None
+            or owner in self._image_generations
+            or not self._storage_generations.get(owner)
+        )
+
+    def _host_dir(self, name: str, owner: str) -> str:
+        """Resolve one logical directory in the format claimed by its owner."""
+        return directory_name(name, self._active_generations.get(owner, 0))
+
+    @property
+    def _active_generations(self) -> dict[str, int]:
+        """Build-time formats, replaced wholesale by actual image claims at launch."""
+        return (
+            self._storage_generations
+            if self._image_generations is None
+            else self._image_generations
+        )
 
     # ── Keyed lookups ──
 
@@ -259,9 +321,10 @@ class AgentRoster:
 
         Raises ``SystemExit`` if the name is unknown.
         """
-        info = self._auth_providers.get(name)
+        providers = self.auth_providers
+        info = providers.get(name)
         if info is None:
-            available = ", ".join(sorted(self._auth_providers))
+            available = ", ".join(sorted(providers))
             raise SystemExit(f"Unknown auth provider: {name!r}. Available: {available}")
         return info
 
@@ -581,9 +644,19 @@ def load_roster() -> AgentRoster:
     agent_names: list[str] = []
     all_names: list[str] = []
     web_ingress_names: set[str] = set()
+    storage_generations: dict[str, int] = {}
 
     # Collect mounts from all entries — deduplicate by host_dir
     seen_mounts: dict[str, MountDef] = {}
+
+    def collect_mount(mount: MountDef) -> None:
+        """A versioned store has a single owner even when installed alongside other agents."""
+        previous = seen_mounts.setdefault(mount.host_dir, mount)
+        owners = {previous.storage_owner, mount.storage_owner}
+        if len(owners) > 1 and any(storage_generations.get(owner, 0) for owner in owners):
+            raise ValueError(
+                f"Versioned mount {mount.host_dir!r} has multiple owners: {sorted(owners)}"
+            )
 
     for name, data in sorted(raw.items()):
         try:
@@ -591,6 +664,7 @@ def load_roster() -> AgentRoster:
         except ValidationError as exc:
             raise ValueError(f"Agent {name!r}: invalid roster YAML\n{exc}") from exc
 
+        storage_generations[name] = spec.storage_generation
         label = spec.resolve_label(name)
         is_agent_kind = spec.kind not in ("tool", "frontend", "infra")
 
@@ -617,23 +691,27 @@ def load_roster() -> AgentRoster:
             if spec.provider is not None and spec.provider.default:
                 auth_prov = replace(auth_prov, credential_provider=spec.provider.default)
             auth_providers[name] = auth_prov
-            if auth_prov.host_dir_name not in seen_mounts:
-                seen_mounts[auth_prov.host_dir_name] = MountDef(
+            collect_mount(
+                MountDef(
                     host_dir=auth_prov.host_dir_name,
+                    storage_owner=name,
                     container_path=auth_prov.container_mount,
                     label=f"{auth_prov.label} config",
                     credential_file=credential_file,
                     provider=name,
                     writable=credential_file_writable,
                 )
+            )
 
         for m in spec.mounts:
-            if m.host_dir not in seen_mounts:
-                seen_mounts[m.host_dir] = MountDef(
+            collect_mount(
+                MountDef(
                     host_dir=m.host_dir,
+                    storage_owner=name,
                     container_path=m.container_path,
                     label=m.label or name,
                 )
+            )
 
         if spec.provider is not None and spec.provider.default:
             pname = spec.provider.default
@@ -680,18 +758,21 @@ def load_roster() -> AgentRoster:
             if pname not in auth_providers:
                 auth_prov = replace(_harness_provider_auth(provider), credential_provider=pname)
                 auth_providers[pname] = auth_prov
-                if auth_prov.host_dir_name not in seen_mounts:
-                    seen_mounts[auth_prov.host_dir_name] = MountDef(
+                collect_mount(
+                    MountDef(
                         host_dir=auth_prov.host_dir_name,
+                        storage_owner=pname,
                         container_path=auth_prov.container_mount,
                         label=f"{auth_prov.label} config",
                         credential_file=_PROVIDER_CREDENTIAL_FILE,
                         provider=pname,
                     )
+                )
             if pname not in all_names:
                 all_names.append(pname)
         if provider.install_spec is not None and pname not in installs:
             installs[pname] = provider.install_spec
+            storage_generations[pname] = 0
         if provider.help_spec is not None and pname not in helps:
             helps[pname] = provider.help_spec
 
@@ -704,6 +785,7 @@ def load_roster() -> AgentRoster:
         _installs=installs,
         _helps=helps,
         _mounts=tuple(seen_mounts.values()),
+        _storage_generations=storage_generations,
         _agent_names=tuple(agent_names),
         _all_names=tuple(all_names),
         _web_ingress=frozenset(web_ingress_names),

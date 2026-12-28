@@ -388,17 +388,24 @@ def _handle_build(
     rebuild: bool = False,
     full_rebuild: bool = False,
     sidecar: bool = False,
+    yes: bool = False,
 ) -> None:
     """Build L0+L1 container images (optionally include sidecar L1)."""
     from .container.build import BuildError, ImageBuilder
+    from .paths import mounts_dir
     from .roster import AgentRoster
 
     selection = AgentRoster.parse_selection(agents)
 
     builder = ImageBuilder(base, family=family)
     try:
+        warning = builder.storage_transition_warning(
+            mounts_dir(), selection, rebuild=rebuild or full_rebuild
+        )
+        if warning:
+            _confirm_storage_transition(warning, yes=yes)
         images = builder.build_base(agents=selection, rebuild=rebuild, full_rebuild=full_rebuild)
-    except (BuildError, ValueError) as e:
+    except (BuildError, ValueError, OSError) as e:
         # ValueError is raised by resolve_selection() for unknown agent names
         # — surface it as a clean CLI message rather than a traceback.
         raise SystemExit(str(e)) from e
@@ -411,6 +418,22 @@ def _handle_build(
         except BuildError as e:
             raise SystemExit(str(e)) from e
         print(f"L1 (sidecar): {tag}")
+
+
+def _confirm_storage_transition(warning: str, *, yes: bool = False) -> None:
+    """Leave the current images alone unless the operator accepts fresh storage."""
+    import sys
+
+    print(warning, file=sys.stderr)
+    if yes:
+        return
+    if sys.stdin.isatty():
+        try:
+            if input("Continue building? [y/N] ").strip().lower() in {"y", "yes"}:
+                return
+        except EOFError:
+            pass
+    raise SystemExit("Build postponed. Run terok-executor build --yes to proceed.")
 
 
 def _handle_list() -> None:
@@ -666,6 +689,7 @@ def _handle_uninstall(
 def _build_images_with_banner(base: str, family: str | None) -> None:
     """Invoke the image factory with a friendly first-run wrapper."""
     from .container.build import BuildError, ImageBuilder
+    from .paths import mounts_dir
 
     print()
     print("─ Building agent images ──────────────────────────────────────")
@@ -673,8 +697,11 @@ def _build_images_with_banner(base: str, family: str | None) -> None:
     print("Subsequent runs reuse the cached layers and start instantly.")
     print("──────────────────────────────────────────────────────────────")
     try:
-        images = ImageBuilder(base, family=family).build_base()
-    except BuildError as exc:
+        builder = ImageBuilder(base, family=family)
+        if warning := builder.storage_transition_warning(mounts_dir()):
+            _confirm_storage_transition(warning)
+        images = builder.build_base()
+    except (BuildError, ValueError, OSError) as exc:
         raise SystemExit(f"Build failed: {exc}") from exc
     print("──────────────────────────────────────────────────────────────")
     print(f"L0: {images.l0}")
@@ -995,6 +1022,7 @@ BUILD_COMMAND = CommandDef(
             help="Force --no-cache and re-pull of base images",
         ),
         ArgDef(name="--sidecar", action="store_true", help="Also build sidecar L1 (CodeRabbit)"),
+        ArgDef(name="--yes", action="store_true", help="Accept fresh storage for updated agents"),
     ),
 )
 

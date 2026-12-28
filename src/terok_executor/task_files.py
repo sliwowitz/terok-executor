@@ -86,13 +86,15 @@ def require_task_input_protocol(
         )
 
 
-def require_image_input_protocol(image: Image) -> None:
-    """Reject obsolete images before an orchestrator removes a retained task."""
-    if _inspect_protocol_image(image).labels.get(INPUTS_PROTOCOL_LABEL) != INPUTS_PROTOCOL:
+def require_image_input_protocol(image: Image) -> ImageInspection:
+    """Return the inspected image, rejecting obsolete task inputs before launch."""
+    observed = _inspect_protocol_image(image)
+    if observed.labels.get(INPUTS_PROTOCOL_LABEL) != INPUTS_PROTOCOL:
         raise InputProtocolMismatch(
             f"Image {image.ref!r} lacks the safe workspace initialization protocol. "
             "Rebuild the agent and project images, then recreate the task."
         )
+    return observed
 
 
 def agent_config_volumes(agent_config_dir: Path) -> tuple[VolumeSpec, ...]:

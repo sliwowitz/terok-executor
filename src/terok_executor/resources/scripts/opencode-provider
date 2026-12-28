@@ -29,6 +29,9 @@ from urllib import request
 
 _OPENCODE_SCHEMA = "https://opencode.ai/config.json"
 _OPENAI_COMPATIBLE_NPM = "@ai-sdk/openai-compatible"
+_AUTH_ENV = "TEROK_OPENCODE_API_KEY"
+_AUTH_REFERENCE = "{env:" + _AUTH_ENV + "}"
+_TASK_PROVIDERS = Path(".terok") / "opencode"
 
 # Hardcoded fallbacks for manual invocation (when env vars not set)
 _FALLBACK_PROVIDERS = {
@@ -72,6 +75,8 @@ def _resolve_provider_config(name: str | None = None) -> dict[str, str]:
     """
     if name is None:
         name = os.path.basename(sys.argv[0])
+    if not name.isascii() or not name.isalnum():
+        raise SystemExit(f"Invalid provider name: {name}")
     prefix = f"TEROK_OC_{name.upper()}_"
     provider_prefix = _provider_prefix(name)
 
@@ -258,7 +263,6 @@ def _opencode_models(models: dict[str, dict[str, Any]]) -> dict[str, dict[str, A
 def _build_provider_update(
     config: dict[str, str],
     base_url: str,
-    api_key: str,
     model: str,
     models: dict[str, dict[str, Any]],
 ) -> dict[str, Any]:
@@ -276,13 +280,10 @@ def _build_provider_update(
                 "name": config["display_name"],
                 "options": {
                     "baseURL": base_url,
-                    "apiKey": api_key,
+                    "apiKey": _AUTH_REFERENCE,
                 },
                 "models": model_map,
             }
-        },
-        "permission": {
-            "*": "allow",
         },
     }
 
@@ -318,16 +319,12 @@ def _merge_provider_config(existing: dict, update: dict, config: dict) -> dict:
     ):
         merged["model"] = update["model"]
 
-    # Permission - only set if not already configured
-    if "permission" not in merged:
-        merged["permission"] = update["permission"]
-
     return merged
 
 
 def _opencode_config_path(config: dict[str, str]) -> Path:
-    """Return the provider-specific OpenCode config path."""
-    return _config_dir(config) / "opencode" / "opencode.json"
+    """Keep projected endpoints and models private to this task and provider."""
+    return Path.home() / _TASK_PROVIDERS / config["name"] / "opencode.json"
 
 
 def _load_opencode_config(config: dict[str, str]) -> dict | None:
@@ -373,47 +370,6 @@ def _get_configured_models(
         return {}
 
 
-def _get_configured_options(config: dict[str, str], existing_config: dict | None) -> dict:
-    """Extract provider options from existing config."""
-    if not existing_config:
-        return {}
-
-    try:
-        options = existing_config.get("provider", {}).get(config["name"], {}).get("options", {})
-        return options if isinstance(options, dict) else {}
-    except (AttributeError, TypeError):
-        return {}
-
-
-def _get_configured_display_name(
-    config: dict[str, str], existing_config: dict | None
-) -> str | None:
-    """Return the stored display name for the selected provider."""
-    if not existing_config:
-        return None
-
-    try:
-        name = existing_config.get("provider", {}).get(config["name"], {}).get("name")
-        return name if isinstance(name, str) else None
-    except (AttributeError, TypeError):
-        return None
-
-
-def _managed_config_needs_update(config: dict[str, str], existing_config: dict | None) -> bool:
-    """Return whether OpenCode-managed fields need repair."""
-    if not existing_config:
-        return True
-
-    providers = existing_config.get("provider")
-    provider = providers.get(config["name"]) if isinstance(providers, dict) else None
-    return (
-        existing_config.get("$schema") != _OPENCODE_SCHEMA
-        or "permission" not in existing_config
-        or not isinstance(provider, dict)
-        or provider.get("npm") != _OPENAI_COMPATIBLE_NPM
-    )
-
-
 def _write_opencode_config(config: dict[str, str], content: dict) -> Path:
     """Write config to OpenCode's location via atomic replace."""
     config_path = _opencode_config_path(config)
@@ -457,7 +413,7 @@ def main() -> int:
 
     parser = argparse.ArgumentParser(
         prog=config["name"],
-        description=f"Run OpenCode against {config['display_name']} with full permissions.",
+        description=f"Run OpenCode against {config['display_name']}.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
             "Examples:\n"
@@ -555,33 +511,12 @@ def main() -> int:
         )
     models.setdefault(model, {})
 
-    # Update config if needed
-    stored_options = _get_configured_options(config, existing_config)
-    options_changed = (
-        stored_options.get("baseURL") != base_url or stored_options.get("apiKey") != api_key
-    )
-
-    projected_models = _opencode_models(models)
-    configured_projection = _opencode_models(configured_models)
-    current_model = (existing_config or {}).get("model")
-    managed_model = not current_model or (
-        isinstance(current_model, str) and current_model.startswith(f"{config['name']}/")
-    )
-    model_changed = managed_model and current_model != f"{config['name']}/{model}"
-    name_changed = _get_configured_display_name(config, existing_config) != config["display_name"]
-    needs_update = (
-        projected_models != configured_projection
-        or options_changed
-        or model_changed
-        or name_changed
-        or _managed_config_needs_update(config, existing_config)
-    )
-    if needs_update:
+    update = _build_provider_update(config, base_url, model, models)
+    merged = _merge_provider_config(existing_config or {}, update, config)
+    if merged != existing_config:
         new_models = set(models) - set(configured_models)
         if new_models:
             print(f"New models available: {', '.join(sorted(new_models))}", file=sys.stderr)
-        update = _build_provider_update(config, base_url, api_key, model, models)
-        merged = _merge_provider_config(existing_config or {}, update, config)
         _write_opencode_config(config, merged)
 
     # Launch OpenCode.  Git identity is the caller's job — the generated
@@ -590,7 +525,7 @@ def main() -> int:
     # runs, so it stays a pure config-translate-and-exec step, matching
     # ``pi-provider`` and ``terok-native-provider``.
     cmd = ["opencode"] + opencode_args
-    env = {**os.environ, "OPENCODE_CONFIG": str(_opencode_config_path(config))}
+    env = {**os.environ, "OPENCODE_CONFIG": str(_opencode_config_path(config)), _AUTH_ENV: api_key}
     try:
         return subprocess.call(cmd, env=env)
     except FileNotFoundError:

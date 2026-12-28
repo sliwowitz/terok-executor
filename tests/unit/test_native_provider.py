@@ -15,6 +15,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 from importlib.machinery import SourceFileLoader
@@ -361,6 +362,32 @@ class TestEmit:
             np._emit(["bogus"])
 
 
+def test_opencode_plugin_records_only_root_prompts(tmp_path: Path) -> None:
+    """A child agent's prompt must not steal the parent's follow-up pointer."""
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node is unavailable for the OpenCode plugin test")
+    plugin = Path(_scripts_pkg.__file__).parent / "opencode-session-plugin.mjs"
+    pointer = tmp_path / "session.txt"
+    script = """
+        const { default: plugin } = await import(process.argv[1]);
+        let prompt;
+        const session = {
+            hook(name, callback) { if (name === "prompt") prompt = callback; },
+            get({ sessionID }) { return sessionID === "root" ? {} : { parentID: "root" }; }
+        };
+        await plugin.setup({ session });
+        await prompt({ sessionID: "root" });
+        await prompt({ sessionID: "child" });
+    """
+    subprocess.run(
+        [node, "--input-type=module", "-e", script, plugin.as_uri()],
+        check=True,
+        env={**os.environ, "TEROK_SESSION_FILE": str(pointer)},
+    )
+    assert pointer.read_text() == "root\n"
+
+
 class TestOpencodeProviderSelection:
     """``opencode-provider --provider X`` must resolve X, not the argv[0] name.
 
@@ -371,24 +398,34 @@ class TestOpencodeProviderSelection:
     """
 
     def test_provider_flag_resolves_over_argv0(
-        self, ocp: ModuleType, monkeypatch: pytest.MonkeyPatch
+        self, ocp: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
-        """Invoked as ``opencode-provider --provider blablador`` → resolves blablador."""
-        monkeypatch.setattr(ocp.sys, "argv", ["opencode-provider", "--provider", "blablador"])
+        """A first ACP launch projects config privately, not into the legacy shared mount."""
+        monkeypatch.setenv("HOME", str(tmp_path))
+        shared = tmp_path / ".blablador" / "opencode" / "opencode.json"
+        shared.parent.mkdir(parents=True)
+        shared.write_text('{"model":"legacy-model"}')
+        monkeypatch.setattr(
+            ocp.sys, "argv", ["opencode-provider", "--provider", "blablador", "acp"]
+        )
         monkeypatch.setenv("TEROK_OC_BLABLADOR_BASE_URL", _LOOPBACK + "/v1")
         monkeypatch.setenv("TEROK_OC_BLABLADOR_ENV_VAR_PREFIX", "BLABLADOR")
         monkeypatch.setenv("TEROK_OC_BLABLADOR_PREFERRED_MODEL", _BLABLADOR_MODEL)
         monkeypatch.setenv("TEROK_PROVIDER_BLABLADOR_TOKEN", "tok")
         monkeypatch.setattr(ocp, "_fetch_models", lambda *a: None)
-        monkeypatch.setattr(ocp, "_write_opencode_config", lambda *a: None)
         launched: dict[str, object] = {}
         monkeypatch.setattr(
             ocp.subprocess, "call", lambda cmd, env=None: launched.update(cmd=cmd, env=env) or 0
         )
         assert ocp.main() == 0
-        # Reaching the launch at all means resolution didn't raise on the argv[0]
-        # name; the config it picked is blablador's, not "opencode-provider".
-        assert "blablador" in launched["env"]["OPENCODE_CONFIG"]
+        assert launched["cmd"] == ["opencode", "acp"]
+        assert launched["env"][ocp._AUTH_ENV] == "tok"
+        target = Path(launched["env"]["OPENCODE_CONFIG"])
+        assert target == tmp_path / ".terok" / "opencode" / "blablador" / "opencode.json"
+        projection = json.loads(target.read_text())
+        assert projection["provider"]["blablador"]["options"]["apiKey"] == ocp._AUTH_REFERENCE
+        assert "permission" not in projection
+        assert shared.read_text() == '{"model":"legacy-model"}'
 
     def test_launch_is_plain_even_for_a_pinned_alias(
         self, ocp: ModuleType, monkeypatch: pytest.MonkeyPatch
@@ -703,7 +740,7 @@ class TestProviderModelMetadata:
         assert ocp.main() == 0
         assert written["content"]["provider"]["example"]["name"] == "New Example"
 
-    @pytest.mark.parametrize("drift", ["npm", "schema", "permission"])
+    @pytest.mark.parametrize("drift", ["npm", "schema"])
     def test_opencode_repairs_managed_config_drift(
         self, ocp: ModuleType, monkeypatch: pytest.MonkeyPatch, drift: str
     ) -> None:
@@ -733,10 +770,8 @@ class TestProviderModelMetadata:
         }
         if drift == "npm":
             existing["provider"]["example"]["npm"] = "wrong-package"
-        elif drift == "schema":
-            existing["$schema"] = "wrong-schema"
         else:
-            del existing["permission"]
+            existing["$schema"] = "wrong-schema"
 
         monkeypatch.setattr(ocp, "_load_opencode_config", lambda *_args: existing)
         written: dict[str, object] = {}
@@ -751,8 +786,7 @@ class TestProviderModelMetadata:
         content = written["content"]
         assert content["$schema"] == ocp._OPENCODE_SCHEMA
         assert content["provider"]["example"]["npm"] == ocp._OPENAI_COMPATIBLE_NPM
-        expected_permission = {"*": "allow"} if drift == "permission" else user_permission
-        assert content["permission"] == expected_permission
+        assert content["permission"] == user_permission
 
     def test_pi_rejects_array_model_metadata(self, tmp_path: Path) -> None:
         """Array metadata does not register a declared model or suppress discovery."""

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import subprocess
 from pathlib import Path
 
@@ -668,8 +669,23 @@ class TestTemplateRendering:
     def test_l1_resolves_transitive_deps(self) -> None:
         # blablador depends_on opencode → opencode install must appear.
         content = render_l1("terok-l0:test", family="deb", agents=("blablador",))
-        assert "opencode.ai/install" in content
+        assert "opencode.ai/v2/install" in content
         assert 'LABEL ai.terok.agents="blablador,opencode"' in content
+
+    def test_l1_storage_label_round_trips_selected_formats(self) -> None:
+        from terok_executor.roster import AgentRoster
+        from terok_executor.roster.storage import STORAGE_GENERATIONS_LABEL
+
+        roster = AgentRoster.shared()
+        content = render_l1("terok-l0:test", family="deb", agents=("blablador",))
+        labels = dict(
+            shlex.split(line)[1].split("=", 1)
+            for line in content.splitlines()
+            if line.startswith("LABEL ")
+        )
+        expected = {name: roster.storage_generations[name] for name in ("blablador", "opencode")}
+        assert json.loads(labels[STORAGE_GENERATIONS_LABEL]) == expected
+        assert roster.for_image(labels).storage_generations == expected
 
     def test_l1_installs_readiness_check(self) -> None:
         # The agent→protocol map and readiness commands must ship in L1.
@@ -939,11 +955,12 @@ class TestStageScripts:
         assert not (dest / "mistral-model-sync.py").exists()
         assert not (dest / "vibe-model-sync.sh").exists()
 
-    def test_stages_vibe_updater_for_dev(self, tmp_path: Path) -> None:
-        """The root-only bulk updater targets dev's uv environment, not root's."""
+    def test_stages_agent_updaters_for_dev(self, tmp_path: Path) -> None:
+        """The bulk updater targets dev's environment and keeps the image's OpenCode major."""
         dest = tmp_path / "scripts"
         stage_scripts(dest)
         updater = (dest / "update-all-the-things").read_text()
+        assert "https://opencode.ai/v2/install" in updater
         assert "sudo -H -u dev uv tool upgrade mistral-vibe" in updater
         assert "pipx" not in updater
 

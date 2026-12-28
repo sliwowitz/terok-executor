@@ -392,7 +392,7 @@ def assemble_container_env(
     # 9b. Leaked credential scan (runs regardless of caller_manages_vault —
     #     the shared mounts exist either way)
     if spec.scan_leaked_creds:
-        _warn_leaked_credentials(mounts_base)
+        _warn_leaked_credentials(mounts_base, roster)
 
     # 9c. Materialize exposed-credential providers into the same generic handle
     #     as vault-routed ones, so harnesses (pi) select them uniformly via
@@ -439,11 +439,11 @@ def assemble_container_env(
 # ── Private helpers ──
 
 
-def _warn_leaked_credentials(mounts_base: Path) -> None:
+def _warn_leaked_credentials(mounts_base: Path, roster: AgentRoster) -> None:
     """Log a warning for each real credential found in a shared mount."""
     from terok_executor.credentials.vault_commands import scan_leaked_credentials
 
-    for provider, path in scan_leaked_credentials(mounts_base):
+    for provider, path in scan_leaked_credentials(mounts_base, roster=roster):
         _logger.warning("Real credential in shared mount: %s: %s", provider, path)
 
 

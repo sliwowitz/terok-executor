@@ -16,7 +16,7 @@
     local _name="${_terok_wrapper_name:-{{ c.binary }}}"
     _terok_record_agent "$_name"
 {%- if c.session_path %}
-    local _session_file="${_terok_session_file:-{{ c.session_path }}}"
+    local _session_file="${_terok_session_file:-{{ c.session_path }}}{{ c.session_suffix }}"
 {%- endif %}
 {%- if c.refuse_pattern %}
     case "${1:-}" in
@@ -88,7 +88,8 @@
     fi
 {%- endif %}
 {%- if c.opencode_plugin_dir %}
-    # Ensure OpenCode session plugin is installed
+    # Only a legacy image has this v1 plugin. V2 loads its system plugin
+    # from /etc/opencode/plugins without touching the shared user config.
     local _plugin_src=/usr/local/share/terok/opencode-session-plugin.mjs
     local _plugin_dir={{ c.opencode_plugin_dir }}
     if [ -f "$_plugin_src" ]; then
@@ -112,7 +113,16 @@
        { [ -n "$_timeout" ] || [ $# -eq 0 ]; }; then
         _resumed="$(cat "$_session_file")"
 {%- if c.resume_flag %}
+{%- if c.is_opencode %}
+        # OpenCode parses --session on the command that owns it (TUI or run).
+        if [ "${1:-}" = "{{ c.headless_subcommand }}" ]; then
+            set -- "$1" {{ c.resume_flag }} "$_resumed" "${@:2}"
+        else
+            _resume_args+=({{ c.resume_flag }} "$_resumed")
+        fi
+{%- else %}
         _resume_args+=({{ c.resume_flag }} "$_resumed")
+{%- endif %}
 {%- endif %}
     fi
 {%- endif %}

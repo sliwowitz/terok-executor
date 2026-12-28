@@ -11,6 +11,7 @@ launch proceeds.
 
 from __future__ import annotations
 
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -284,6 +285,31 @@ def test_images_missing(mock_run: MagicMock) -> None:
     """Image doesn't exist → fail."""
     mock_run.return_value = MagicMock(returncode=1)
     assert _pf(base_image="ubuntu:24.04").check_images().ok is False
+
+
+def test_missing_images_check_project_storage_before_building(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Declining fresh storage or failing to inspect it must leave the image untouched."""
+    preflight = _pf(mounts_dir=tmp_path)
+    with (
+        patch.object(
+            Preflight, "check_images", return_value=CheckResult("images", False, "missing")
+        ),
+        patch("terok_executor.container.build.ImageBuilder.storage_transition_warning") as warning,
+        patch("terok_executor.preflight.input", return_value="n") as answer,
+        patch("terok_executor.preflight._fix_images") as build,
+    ):
+        warning.return_value = "Fresh storage"
+        assert not preflight._require_images()
+        warning.assert_called_once_with(tmp_path)
+        assert "Fresh storage" in capsys.readouterr().out
+
+        warning.side_effect = OSError("unreadable")
+        assert not preflight._require_images()
+        assert "Cannot check agent storage: unreadable" in capsys.readouterr().err
+        answer.assert_called_once()
+        build.assert_not_called()
 
 
 # ── check_shield ─────────────────────────────────────────────────────

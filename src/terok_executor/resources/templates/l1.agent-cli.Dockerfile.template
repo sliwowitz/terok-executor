@@ -136,6 +136,7 @@ RUN rm -rf /tmp/terok-scripts && \
 USER dev
 
 LABEL {{ agents_label }}="{{ installed_agents_csv }}"
+LABEL {{ storage_generations_label }}={{ storage_generations }}
 LABEL {{ inputs_protocol_label }}="{{ inputs_protocol }}"
 
 WORKDIR /workspace

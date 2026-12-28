@@ -162,7 +162,18 @@ class Preflight:
         """Build L0+L1 images if missing — mandatory, first-run-heavy."""
         r = self.check_images()
         if not r.ok and self.interactive:
+            from terok_executor.container.build import BuildError, ImageBuilder
+            from terok_executor.paths import mounts_dir
+
             print(f"  {r.name}... {r.message}")
+            builder = ImageBuilder(self.base_image, self.family)
+            try:
+                warning = builder.storage_transition_warning(self.mounts_dir or mounts_dir())
+            except (BuildError, ValueError, OSError) as exc:
+                print(f"  Cannot check agent storage: {exc}", file=sys.stderr)
+                return False
+            if warning:
+                print(f"  {warning}")
             if self._confirm("Build container images now?") and _fix_images(
                 self.base_image, family=self.family
             ):

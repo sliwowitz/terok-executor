@@ -60,6 +60,9 @@ class MountDef:
     tool that runs at all.  Sourced from ``provider.credential_file_writable``.
     """
 
+    storage_owner: str = ""
+    """Roster entry whose storage format determines the host directory."""
+
 
 @dataclass(frozen=True)
 class VaultRoute:

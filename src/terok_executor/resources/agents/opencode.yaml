@@ -6,6 +6,7 @@ roster_version: 3
 kind: harness
 label: OpenCode
 binary: opencode
+storage_generation: 1
 
 # Harnesses have no fixed endpoint, but they consume openai-chat-compatible
 # providers (opencode-provider configures @ai-sdk/openai-compatible).  Declaring
@@ -29,7 +30,10 @@ headless:
 
 auto_approve:
   env:
+    # Older images still read the v1 override; both majors understand the
+    # v1 config syntax in the inline layer, including v2's private ACP server.
     OPENCODE_PERMISSION: '{"*":"allow"}'
+    OPENCODE_CONFIG_CONTENT: '{"permission":{"*":"allow"}}'
 
 session:
   supports_resume: true
@@ -64,13 +68,14 @@ install:
         cp /tmp/terok-scripts/opencode-provider-acp /usr/local/bin/opencode-provider-acp; \
         cp /tmp/terok-scripts/opencode-toad /usr/local/bin/opencode-toad; \
         cp /tmp/terok-scripts/terok-opencode-acp /usr/local/bin/terok-opencode-acp; \
-        cp /tmp/terok-scripts/opencode-session-plugin.mjs /usr/local/share/terok/; \
+        install -Dm644 /tmp/terok-scripts/opencode-session-plugin.mjs /etc/opencode/plugins/terok-session.js; \
         chmod +x /usr/local/bin/opencode-provider \
                  /usr/local/bin/opencode-provider-acp \
                  /usr/local/bin/opencode-toad \
                  /usr/local/bin/terok-opencode-acp
   run_as_dev: |
-    RUN curl -fsSL https://opencode.ai/install | bash
+    RUN curl -fsSL https://opencode.ai/v2/install | bash && \
+        "$HOME/.opencode/bin/opencode" --version | grep -Eq '^(opencode v?)?2[.]'
 
 help:
   label: '  \033[36mopencode\033[0m   - OpenCode (\033[2mterok config import-opencode\033[0m)'

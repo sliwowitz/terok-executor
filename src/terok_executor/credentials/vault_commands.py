@@ -30,6 +30,7 @@ from terok_util import CommandDef, CommandTree
 
 if TYPE_CHECKING:
     from terok_executor.integrations.sandbox import SandboxConfig
+    from terok_executor.roster import AgentRoster
 
 
 def _ensure_routes(cfg: SandboxConfig | None = None) -> Path:
@@ -118,7 +119,9 @@ entry treat any non-empty credential file as a leak.
 """
 
 
-def scan_leaked_credentials(mounts_base: Path) -> list[tuple[str, Path]]:
+def scan_leaked_credentials(
+    mounts_base: Path, *, roster: AgentRoster | None = None
+) -> list[tuple[str, Path]]:
     """Return ``(provider, host_path)`` for credential files found in shared mounts.
 
     When the vault is active, real secrets should only live in the
@@ -142,7 +145,7 @@ def scan_leaked_credentials(mounts_base: Path) -> list[tuple[str, Path]]:
 
     from terok_executor.roster import AgentRoster
 
-    roster = AgentRoster.shared()
+    roster = roster or AgentRoster.shared()
     base_resolved = mounts_base.resolve(strict=False)
     leaked: list[tuple[str, Path]] = []
     # Iterate the shared mounts directly: each MountDef already pairs the

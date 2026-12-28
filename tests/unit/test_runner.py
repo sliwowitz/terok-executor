@@ -173,7 +173,7 @@ class TestAgentRunner:
             runner.run_headless("claude", None, workspace=tmp_path, prompt="test")
 
         load.assert_called_once_with()
-        assert seen == [fresh]
+        assert seen == [fresh.for_image({})]
 
     def test_run_keeps_injected_roster(self, tmp_path: Path) -> None:
         """A runner with an injected roster does not load another snapshot."""
@@ -253,8 +253,40 @@ class TestAgentRunner:
         assert cname.startswith("terok-executor-")
         sandbox.run.assert_called_once()
         spec = sandbox.run.call_args[0][0]
-        assert spec.image == "terok-l1-cli:test"
+        assert spec.image == "image-id"
         assert any("/home/dev/.terok" in v.container_path for v in spec.volumes)
+
+    @pytest.mark.parametrize("generation", [None, 1])
+    def test_image_controls_shared_writes_and_mounts(
+        self, tmp_path: Path, generation: int | None
+    ) -> None:
+        """A rebuild changes storage for new images, never for a retained legacy image."""
+        from terok_executor.roster.storage import STORAGE_GENERATIONS_LABEL
+
+        sandbox = _mock_sandbox()
+        runner = AgentRunner(sandbox=sandbox)
+        labels = {INPUTS_PROTOCOL_LABEL: INPUTS_PROTOCOL}
+        if generation:
+            labels[STORAGE_GENERATIONS_LABEL] = '{"opencode":1}'
+        sandbox.runtime.image.return_value.inspect.return_value = ImageInspection("chosen", labels)
+        mounts = tmp_path / "mounts"
+        with (
+            patch.object(runner, "_ensure_images", return_value="terok-l1-cli:test"),
+            patch("terok_executor.paths.mounts_dir", return_value=mounts),
+        ):
+            runner.run_headless("opencode", None, workspace=tmp_path, prompt="test", follow=False)
+
+        spec = sandbox.run.call_args.args[0]
+        assert spec.image == "chosen"
+        sources = {v.host_path for v in spec.volumes}
+        for name in ("_opencode-data", "_opencode-config", "_opencode-state"):
+            assert mounts / (f"{name}.g1" if generation else name) in sources
+            assert not (mounts / (name if generation else f"{name}.g1")).exists()
+        config = mounts / ("_opencode-config.g1" if generation else "_opencode-config")
+        assert "instructions.md" in (config / "opencode.json").read_text()
+        assert (config / "service.json").exists() is bool(generation)
+        legacy = mounts / "_blablador-config" / "opencode" / "opencode.json"
+        assert legacy.exists() is (generation is None)
 
     def test_restricted_mode_sets_unrestricted_false(self, tmp_path: Path) -> None:
         """Restricted mode passes unrestricted=False in RunSpec."""

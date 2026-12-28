@@ -82,7 +82,9 @@ exit "${STUB_RC:-0}"
 class Harness:
     """A tmp-rooted stand-in for the container: wrappers, stub agents, state dir."""
 
-    def __init__(self, tmp_path: Path) -> None:
+    def __init__(
+        self, tmp_path: Path, *, storage_generations: dict[str, int] | None = None
+    ) -> None:
         self.root = tmp_path
         self.bin = tmp_path / "bin"
         self.home = tmp_path / "home"
@@ -106,7 +108,7 @@ class Harness:
         # skips the optional git-identity / plugin sources; the identity helper
         # they would define is stubbed instead.
         script = (
-            generate_all_wrappers()
+            generate_all_wrappers(storage_generations=storage_generations)
             .replace(str(CONTAINER_TEROK_DIR), str(self.terok_dir))
             .replace(str(CONTAINER_TEROK_SHARE_DIR), str(tmp_path / "share"))
         )
@@ -636,6 +638,25 @@ class TestSubcommandResume:
 
 class TestProviderAliasSessions:
     """A pinned alias records and resumes its own session, under its own name."""
+
+    def test_new_storage_never_resumes_a_legacy_pointer(self, tmp_path: Path) -> None:
+        """The harness and its aliases fork task pointers when their database changes."""
+        harness = Harness(tmp_path, storage_generations={"opencode": 1})
+        harness.stub("opencode")
+        harness.stub("opencode-provider")
+        harness.session("opencode-session.txt", "legacy")
+        assert harness.run("opencode").returncode == 0
+        harness.session("blablador-session.txt", "legacy-alias")
+        harness.session("blablador-session.txt.g1", "current-alias")
+        assert harness.run("blablador").returncode == 0
+        assert harness.calls == ["ARGV:", "ARGV:--provider blablador --session current-alias"]
+
+    def test_headless_followup_puts_session_after_run(self, harness: Harness) -> None:
+        """V2 treats --session before run as a TUI flag, not run's resume argument."""
+        harness.stub("opencode-provider")
+        harness.session("blablador-session.txt", "alias-id")
+        assert harness.run("blablador", "--terok-timeout", "5", "run", "continue").returncode == 0
+        assert harness.calls == ["ARGV:--provider blablador run --session alias-id continue"]
 
     def test_alias_uses_its_own_session_file(self, harness: Harness) -> None:
         """blablador resumes blablador-session.txt; plain opencode keeps its own file."""

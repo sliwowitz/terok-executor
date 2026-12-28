@@ -60,15 +60,13 @@ from typing import Any
 from jinja2 import BaseLoader, Environment
 from terok_util import find_host_tool, podman_pull_always_args, require_host_tool
 
+from terok_executor.roster.storage import AGENTS_LABEL as AGENTS_LABEL, STORAGE_GENERATIONS_LABEL
 from terok_executor.task_files import INPUTS_PROTOCOL, INPUTS_PROTOCOL_LABEL
 
 # ── Vocabulary ──
 
 DEFAULT_BASE_IMAGE = "fedora:44"
 """Default base OS image when none is specified."""
-
-AGENTS_LABEL = "ai.terok.agents"
-"""OCI label naming the roster entries baked into an L1 image."""
 
 INSTALLED_ENV_PATH = "/etc/terok/installed.env"
 """In-container env file that scripts source to learn what's installed."""
@@ -249,6 +247,36 @@ class ImageBuilder:
     """Package family override (``"deb"`` / ``"rpm"``) — auto-detected when ``None``."""
 
     # ── Build operations ───────────────────────────────
+
+    def storage_transition_warning(
+        self,
+        mounts: Path,
+        agents: str | tuple[str, ...] = "all",
+        *,
+        rebuild: bool = False,
+    ) -> str | None:
+        """Describe a first switch to fresh storage, accounting for an older cached L1."""
+        from terok_executor.integrations.sandbox import PodmanRuntime, RuntimeInspectionError
+        from terok_executor.roster import AgentRoster
+
+        roster = AgentRoster.shared()
+        selected = roster.resolve_selection(agents)
+        affected = roster.storage_transitions(mounts, frozenset(selected))
+        if affected and not rebuild and _image_exists(self.l0_tag):
+            try:
+                cached = PodmanRuntime().image(self.l1_tag(selected)).inspect()
+            except RuntimeInspectionError as exc:
+                raise BuildError(str(exc)) from exc
+            if cached is not None:
+                affected = roster.for_image(cached.labels).storage_transitions(
+                    mounts, frozenset(selected)
+                )
+        if not affected:
+            return None
+        return (
+            f"Separate storage for {', '.join(affected)}: new tasks using this image "
+            "start with empty settings and history. Existing tasks keep their original data."
+        )
 
     def build_base(
         self,
@@ -865,6 +893,7 @@ def render_l1(
     roster = AgentRoster.shared()
     selected = roster.resolve_selection(agents)
     installs = roster.installs
+    generations = roster.storage_generations
 
     root_snippets = [
         _render_snippet(installs[n].run_as_root, family)
@@ -886,6 +915,13 @@ def render_l1(
             "install_dev_snippets": dev_snippets,
             "installed_agents_csv": ",".join(selected),
             "agents_label": AGENTS_LABEL,
+            "storage_generations_label": STORAGE_GENERATIONS_LABEL,
+            "storage_generations": shlex.quote(
+                json.dumps(
+                    {name: generations[name] for name in selected},
+                    separators=(",", ":"),
+                )
+            ),
             "inputs_protocol_label": INPUTS_PROTOCOL_LABEL,
             "inputs_protocol": INPUTS_PROTOCOL,
             "installed_env_path": INSTALLED_ENV_PATH,

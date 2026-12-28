@@ -75,8 +75,13 @@ path = "terok_executor.roster.schema"
 depends_on = [
     "terok_executor.credentials.auth",
     "terok_executor.provider.providers",
+    "terok_executor.roster.storage",
     "terok_executor.roster.types",
 ]
+
+[[modules]]
+path = "terok_executor.roster.storage"
+depends_on = []
 
 # YAML agent roster — loads bundled + user agent definitions, drives the schema
 [[modules]]
@@ -85,7 +90,7 @@ depends_on = [
     "terok_executor.credentials.auth",
     "terok_executor.integrations.sandbox",
     "terok_executor.provider.providers",
-    "terok_executor.roster.schema",
+    "terok_executor.roster.schema", "terok_executor.roster.storage",
     "terok_executor.roster.types", "terok_executor.doctor",
 ]
 
@@ -124,6 +129,7 @@ depends_on = [
 [[modules]]
 path = "terok_executor.provider.agents"
 depends_on = [
+    "terok_executor.roster",
     "terok_executor.task_files",
     "terok_executor.provider.providers",
     "terok_executor.provider.wrappers",
@@ -135,7 +141,8 @@ depends_on = [
 [[modules]]
 path = "terok_executor.container.build"
 depends_on = [
-    "terok_executor.task_files","terok_executor.roster",
+    "terok_executor.integrations.sandbox",
+    "terok_executor.task_files","terok_executor.roster", "terok_executor.roster.storage",
 ]
 
 # Clone-cache workspace seeding — copies cached clone into task workspace

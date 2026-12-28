@@ -49,6 +49,7 @@ from pydantic import (
 from terok_executor.credentials.auth import AuthKeyConfig, AuthProvider, api_key_command
 from terok_executor.provider.providers import Agent, Launcher, ProviderBinding
 
+from .storage import split_directory
 from .types import (
     HELP_SECTIONS,
     HelpSection,
@@ -81,6 +82,8 @@ def _single_host_directory(value: str) -> str:
     path = Path(value)
     if path.is_absolute() or ".." in path.parts or len(path.parts) != 1 or path.name != value:
         raise ValueError("host_dir must be a single directory segment without aliases")
+    if split_directory(value)[1]:
+        raise ValueError("host_dir cannot use the reserved storage-generation suffix .gN")
     return value
 
 
@@ -664,6 +667,9 @@ class RawAgentYaml(StrictModel):
     """
 
     kind: AgentKind = "native"
+    storage_generation: int = Field(
+        default=0, strict=True, ge=0, description="Shared storage format used by this install"
+    )
     label: str | None = Field(default=None, description="Human-readable display name")
     binary: str | None = Field(
         default=None, description="CLI binary name (defaults to roster name)"

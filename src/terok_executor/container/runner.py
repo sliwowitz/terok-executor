@@ -1009,8 +1009,15 @@ class AgentRunner:
             sidecar_spec = run_roster.get_sidecar_spec(agent)
             image_tag = self._ensure_sidecar_image(sidecar_spec.tool_name)
         else:
+            image = self.runtime.image(self._ensure_images())
+            try:
+                observed = require_image_input_protocol(image)
+                run_roster = run_roster.for_image(observed.labels)
+            except (RuntimeError, ValueError) as exc:
+                raise BuildError(str(exc)) from exc
+            # A concurrent rebuild must not switch binaries after we select storage.
+            image_tag = observed.id
             agent_spec = run_roster.get_agent(agent)
-            image_tag = self._ensure_images()
 
         provision = self._provision_workspace(workspace=workspace, repo=repo, gate=gate)
 
@@ -1055,6 +1062,7 @@ class AgentRunner:
             agent_config_dir = self._prepare_agent_config(
                 task_dir,
                 agent,
+                roster=run_roster,
                 prompt=prompt,
                 mounts_base=mounts_base,
                 project_root=provision.source_dir or provision.host_dir,
@@ -1358,6 +1366,7 @@ class AgentRunner:
         task_dir: Path,
         agent: str,
         *,
+        roster: AgentRoster,
         prompt: str | None = None,
         instructions: str | None = None,
         mounts_base: Path,
@@ -1388,6 +1397,7 @@ class AgentRunner:
             agent=agent,
             instructions=resolved_instructions,
             mounts_base=mounts_base,
+            roster=roster,
         )
         return prepare_agent_config_dir(spec)
 

@@ -101,7 +101,7 @@ _TEMPLATE_NAME = "agent-wrappers.sh.j2"
 # ── Public API ──────────────────────────────────────────────────────────────
 
 
-def generate_all_wrappers() -> str:
+def generate_all_wrappers(*, storage_generations: dict[str, int] | None = None) -> str:
     """Render ``terok-executor.sh``: a shell wrapper function for every agent.
 
     The output file contains a shell function per agent (``claude()``,
@@ -113,9 +113,11 @@ def generate_all_wrappers() -> str:
     Each curated OpenCode provider additionally gets a one-word alias
     (``blablador()``, ``kisski()``, …) that delegates to the harness wrapper, so
     those commands inherit its feature set instead of reaching the launcher
-    symlink directly and losing it.
+    symlink directly and losing it. Pass the selected image's storage generations
+    so a recreated task never resumes an ID from a different session store.
     """
-    agents = [_wrapper_context(a) for a in AGENTS.values()]
+    generations = storage_generations or {}
+    agents = [_wrapper_context(a, generations.get(a.name, 0)) for a in AGENTS.values()]
     shortcuts = [_shortcut_context(name) for name in OPENCODE_PROVIDERS]
     return _env().from_string(_template_source()).render(agents=agents, shortcuts=shortcuts)
 
@@ -155,7 +157,7 @@ def generate_provider_shortcut(name: str) -> str:
 # ── Per-agent data preparation ───────────────────────────────────────────────
 
 
-def _wrapper_context(agent: Agent) -> dict[str, object]:
+def _wrapper_context(agent: Agent, generation: int = 0) -> dict[str, object]:
     """Prepare the data the template renders into one agent's shell wrapper.
 
     Every shell-significant value is resolved here so the template stays a pure
@@ -209,6 +211,7 @@ def _wrapper_context(agent: Agent) -> dict[str, object]:
         "auto_approve_flags": list(agent.auto_approve_flags),
         "opencode_plugin_dir": _opencode_plugin_dir(agent),
         "session_path": session_path,
+        "session_suffix": f".g{generation}" if generation else "",
         "resume_flag": agent.resume_flag or "",
         "resume_subcommand": agent.resume_subcommand or "",
         "headless_subcommand": agent.headless_subcommand or "",

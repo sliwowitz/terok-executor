@@ -51,8 +51,10 @@ echo -e "\n=== Update ALL the Things: npm (codex, copilot) ===\n" \
 echo -e "\n=== Update ALL the Things: Claude Code ===\n" \
     && sudo -u dev bash -c 'curl -fsSL https://claude.ai/install.sh | bash'
 
-echo -e "\n=== Update ALL the Things: OpenCode ===\n" \
-    && sudo -u dev bash -c 'curl -fsSL https://opencode.ai/install | bash'
+if [[ -x "${DEV_HOME}/.opencode/bin/opencode" ]]; then
+    echo -e "\n=== Update ALL the Things: OpenCode ===\n"
+    sudo -H -u dev bash -o pipefail -c 'curl -fsSL https://opencode.ai/v2/install | bash'
+fi
 
 echo -e "\n=== Update ALL the Things: Mistral Vibe ===\n" \
     && sudo -H -u dev uv tool upgrade mistral-vibe

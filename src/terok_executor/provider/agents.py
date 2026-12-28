@@ -8,9 +8,12 @@ flags inside task containers, writes the per-task instructions file, injects it
 into the shared OpenCode configs, and installs the Claude SessionStart hook.
 """
 
+from __future__ import annotations
+
 import json
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from terok_util import (
     open_untrusted_directory,
@@ -22,6 +25,9 @@ from terok_util import (
 from terok_executor.task_files import CONTAINER_AGENT_INPUTS, MAX_PROMPT_BYTES, agent_input_dir
 
 from .providers import OPENCODE_PROVIDERS
+
+if TYPE_CHECKING:
+    from terok_executor.roster import AgentRoster
 
 _MAX_CONFIG_BYTES = 4 * 1024 * 1024
 
@@ -41,6 +47,7 @@ class AgentConfigSpec:
     instructions: str | None = None
     default_agent: str | None = None
     mounts_base: Path | None = None
+    roster: AgentRoster | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -67,11 +74,12 @@ def prepare_agent_config_dir(spec: AgentConfigSpec) -> Path:
 
     Returns the agent_config_dir path.
     """
-    from .providers import get_agent as _get_agent
+    from terok_executor.roster import AgentRoster
 
     if spec.prompt is not None and len(spec.prompt.encode("utf-8")) > MAX_PROMPT_BYTES:
         raise ValueError(f"Headless prompt exceeds the {MAX_PROMPT_BYTES // 1024} KiB limit")
-    resolved = _get_agent(spec.agent, default_agent=spec.default_agent)
+    roster = spec.roster or AgentRoster.shared()
+    resolved = roster.get_agent(spec.agent, default_agent=spec.default_agent)
 
     task_dir = spec.tasks_root / str(spec.task_id)
     agent_config_dir = task_dir / "agent-config"
@@ -94,22 +102,35 @@ def prepare_agent_config_dir(spec: AgentConfigSpec) -> Path:
     mounts_base = spec.mounts_base
     if mounts_base is None:
         raise ValueError("mounts_base is required in AgentConfigSpec")
-    _inject_opencode_instructions(mounts_base / "_opencode-config" / "opencode.json")
-    for _name in OPENCODE_PROVIDERS:
-        _inject_opencode_instructions(
-            mounts_base / f"_{_name}-config" / "opencode" / "opencode.json"
-        )
+    host_dir = roster.mount_host_dir
+    generation = roster.storage_generations.get("opencode")
+    if generation is not None:
+        config = mounts_base / host_dir("_opencode-config")
+        _inject_opencode_instructions(config / "opencode.json")
+        if generation:
+            # OpenCode 2's shared daemon cannot serve clients in other containers.
+            service = config / "service.json"
+            settings = _read_config(service)
+            if settings.get("disabled") is not True:
+                settings["disabled"] = True
+                write_untrusted_text(service, json.dumps(settings) + "\n")
+    if generation == 0:
+        # Only legacy OpenCode uses a shared config for each provider.
+        for name in OPENCODE_PROVIDERS:
+            _inject_opencode_instructions(
+                mounts_base / host_dir(f"_{name}-config") / "opencode" / "opencode.json"
+            )
 
     # Write shell wrapper functions for ALL providers so interactive CLI users
     # can invoke any agent (each provider gets its own shell function).
     from .wrappers import generate_all_wrappers
 
-    wrapper = generate_all_wrappers()
+    wrapper = generate_all_wrappers(storage_generations=roster.storage_generations)
     write_untrusted_text(inputs_dir / "terok-executor.sh", wrapper)
 
     # Write SessionStart hook — only for providers that support it (Claude)
     if resolved.supports_session_hook:
-        shared_claude_dir = mounts_base / "_claude-config"
+        shared_claude_dir = mounts_base / host_dir("_claude-config")
         _write_session_hook(shared_claude_dir / "settings.json")
 
     # Prompt (headless only)

@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from importlib import resources
 from pathlib import Path
@@ -12,6 +13,7 @@ from unittest.mock import patch
 
 import pytest
 from pydantic import ValidationError
+from terok_util import UnsafePathError
 
 from terok_executor.credentials.auth import AuthProvider
 from terok_executor.provider.providers import Agent
@@ -22,6 +24,7 @@ from terok_executor.roster import (
 )
 from terok_executor.roster.loader import _load_bundled_agents
 from terok_executor.roster.schema import RawAgentYaml
+from terok_executor.roster.storage import AGENTS_LABEL, STORAGE_GENERATIONS_LABEL
 from tests.constants import CONTAINER_BIN_DIR, CONTAINER_HOME, CONTAINER_TEROK_DIR, MOCK_BASE
 
 
@@ -443,9 +446,9 @@ class TestLoadRegistry:
     def test_mounts_include_extra_dirs(self) -> None:
         reg = load_roster()
         mount_dirs = {m.host_dir for m in reg.mounts}
-        assert "_opencode-config" in mount_dirs
-        assert "_opencode-data" in mount_dirs
-        assert "_opencode-state" in mount_dirs
+        assert reg.mount_host_dir("_opencode-config") in mount_dirs
+        assert reg.mount_host_dir("_opencode-data") in mount_dirs
+        assert reg.mount_host_dir("_opencode-state") in mount_dirs
         assert "_toad-config" in mount_dirs
 
     def test_mounts_deduplicated(self) -> None:
@@ -1033,3 +1036,114 @@ class TestToadWrapperCoverage:
             if provider.install_spec
             for match in pattern.findall(provider.install_spec.run_as_root)
         }
+
+
+class TestImageStorageGenerations:
+    """An image, not today's roster, chooses the shared format it can write."""
+
+    @pytest.fixture
+    def roster(self, tmp_path: Path) -> AgentRoster:
+        """A newer host still supports the generations selected by older images."""
+        overrides = tmp_path / "agents"
+        overrides.mkdir()
+        for name in ("claude", "opencode"):
+            (overrides / f"{name}.yaml").write_text("storage_generation: 2\n")
+        with patch("terok_executor.roster.loader._user_agents_dir", return_value=overrides):
+            return load_roster()
+
+    @pytest.mark.parametrize("value", [-1, True, 1.0, "2", None])
+    def test_strict_storage_generation(self, value: object) -> None:
+        with pytest.raises(ValidationError, match="storage_generation"):
+            RawAgentYaml.model_validate({"storage_generation": value})
+
+    def test_generation_suffix_is_reserved_for_physical_mounts(self) -> None:
+        with pytest.raises(ValidationError, match="reserved storage-generation suffix"):
+            RawAgentYaml.model_validate(
+                {"mounts": [{"host_dir": "_x.g1", "container_path": str(CONTAINER_HOME / ".x")}]}
+            )
+
+    def test_two_entries_cannot_own_one_versioned_store(self, tmp_path: Path) -> None:
+        overrides = tmp_path / "agents"
+        overrides.mkdir()
+        (overrides / "opencode.yaml").write_text("storage_generation: 1\n")
+        (overrides / "other.yaml").write_text(
+            "kind: tool\nmounts:\n  - host_dir: _opencode-data\n"
+            f"    container_path: {CONTAINER_HOME / '.other'}\n"
+        )
+        with patch("terok_executor.roster.loader._user_agents_dir", return_value=overrides):
+            with pytest.raises(ValueError, match="multiple owners"):
+                load_roster()
+
+    def test_resolves_auth_and_explicit_mounts_from_image(self, roster: AgentRoster) -> None:
+        labels = {STORAGE_GENERATIONS_LABEL: '{"opencode":1,"claude":1}'}
+        image = roster.for_image(labels)
+        assert image.storage_generations == {"opencode": 1, "claude": 1}
+        assert image.mount_host_dir("_opencode-data") == "_opencode-data.g1"
+        assert image.get_auth_provider("claude").host_dir_name == "_claude-config.g1"
+        mounts = {m.host_dir: m.container_path for m in image.mounts}
+        assert mounts["_opencode-data.g1"] == str(CONTAINER_HOME / ".local/share/opencode")
+        assert mounts["_claude-config.g1"] == image.get_auth_provider("claude").container_mount
+        assert image.mount_host_dir("_blablador-config") == "_blablador-config"
+        assert roster.mount_host_dir("_opencode-data") == "_opencode-data.g2"
+
+    def test_uninstalled_agent_does_not_expose_a_versioned_store(self, roster: AgentRoster) -> None:
+        image = roster.for_image({STORAGE_GENERATIONS_LABEL: '{"vibe":0}'})
+        assert "opencode" not in image.storage_generations
+        assert "claude" not in image.auth_providers
+        assert all(m.storage_owner not in ("opencode", "claude") for m in image.mounts)
+        with pytest.raises(ValueError, match="Unknown shared mount"):
+            image.mount_host_dir("_opencode-config")
+
+    def test_legacy_image_gets_only_original_paths(self, roster: AgentRoster) -> None:
+        image = roster.for_image({AGENTS_LABEL: "opencode"})
+        assert image.storage_generations["opencode"] == 0
+        assert image.mount_host_dir("_opencode-data") == "_opencode-data"
+        assert image.get_auth_provider("claude").host_dir_name == "_claude-config"
+        assert all(not m.host_dir.endswith(".g2") for m in image.mounts)
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            "not-json",
+            "null",
+            "[]",
+            '{"opencode":1,"opencode":0}',
+            '{"unknown":0}',
+            '{"opencode":true}',
+            '{"opencode":"1"}',
+            '{"opencode":-1}',
+            '{"opencode":3}',
+        ],
+    )
+    def test_invalid_claims_fail_closed(self, roster: AgentRoster, value: str) -> None:
+        with pytest.raises(ValueError, match="Invalid|Unsupported"):
+            roster.for_image({STORAGE_GENERATIONS_LABEL: value})
+
+    def test_incomplete_image_manifest_fails_closed(self, roster: AgentRoster) -> None:
+        with pytest.raises(ValueError, match="does not match"):
+            roster.for_image(
+                {AGENTS_LABEL: "opencode,vibe", STORAGE_GENERATIONS_LABEL: json.dumps({"vibe": 0})}
+            )
+
+    @pytest.mark.parametrize("source", ["_opencode-data", "_opencode-data.g1"])
+    def test_prior_format_has_content_and_replacement_does_not(
+        self, roster: AgentRoster, tmp_path: Path, source: str
+    ) -> None:
+        selection = frozenset({"opencode"})
+        prior = tmp_path / source
+        prior.mkdir()
+        assert roster.storage_transitions(tmp_path, selection) == ()
+        (prior / "history").touch()
+        (tmp_path / "_opencode-config.g2").mkdir()
+        (tmp_path / "_opencode-config.g2" / "config").touch()
+        current = tmp_path / "_opencode-data.g2"
+        current.mkdir()
+        assert roster.storage_transitions(tmp_path, selection) == ("OpenCode",)
+        assert roster.storage_transitions(tmp_path, frozenset({"vibe"})) == ()
+        (current / "history").touch()
+        assert roster.storage_transitions(tmp_path, selection) == ()
+
+    def test_checks_never_follow_store_symlinks(self, roster: AgentRoster, tmp_path: Path) -> None:
+        (tmp_path / "_opencode-data").symlink_to(tmp_path / "private", target_is_directory=True)
+        with pytest.raises(UnsafePathError):
+            roster.storage_transitions(tmp_path, frozenset({"opencode"}))
