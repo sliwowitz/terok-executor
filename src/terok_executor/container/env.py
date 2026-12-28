@@ -490,6 +490,12 @@ def _shared_config_mounts(
     Missing credentials produce empty snapshots. Existing vendor credentials
     are re-clamped owner-only because glab rejects loose permissions.
 
+    The snapshot's mount target lies inside the shared directory.  When the
+    vendor file is missing there, an empty owner-only placeholder is created
+    host-side, so Podman does not create the target itself as the container's
+    root (a subuid on the host) and leave a file behind that the next
+    launch can no longer clamp.
+
     Providers in *expose_credential_providers* keep the writable mount —
     used by terok's experimental ``expose_oauth_token`` mode where the
     agent intentionally manages its own token.  Mounts flagged
@@ -522,6 +528,7 @@ def _shared_config_mounts(
             credential = b""
         snapshot = inputs_dir / "credential-shadows" / m.host_dir / m.credential_file
         write_untrusted_bytes(snapshot, credential)
+        _ensure_mount_point(host_file)
         container_file = f"{m.container_path}/{m.credential_file}"
         specs.append(VolumeSpec(snapshot, container_file, sharing=Sharing.PRIVATE, read_only=True))
 
@@ -560,23 +567,62 @@ def _agent_config_mounts(
 
 
 def _clamp_credential_mode(host_file: Path) -> None:
-    """Clamp a regular shared credential without following task-controlled links."""
+    """Clamp a regular shared credential without following task-controlled links.
+
+    An empty file owned by another user is a mount target that Podman created
+    as the container's root (releases 0.5.1 left those behind): it holds no
+    credential, so it is removed and later recreated by
+    [`_ensure_mount_point`][terok_executor.container.env._ensure_mount_point].
+    A foreign file with content cannot be clamped and is refused by name.
+    """
     try:
         with open_untrusted_directory(host_file.parent) as directory:
             fd = os.open(
                 host_file.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory
             )
+            try:
+                info = os.fstat(fd)
+                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                    raise UnsafePathError(
+                        f"Credential file is not a single regular file: {host_file}"
+                    )
+                if info.st_uid != os.getuid():
+                    if info.st_size:
+                        raise UnsafePathError(
+                            f"Credential file {host_file} is owned by uid {info.st_uid},"
+                            " so its permissions cannot be clamped"
+                        )
+                    os.unlink(host_file.name, dir_fd=directory)
+                    return
+                if stat.S_IMODE(info.st_mode) & 0o077:
+                    os.fchmod(fd, stat.S_IMODE(info.st_mode) & ~0o077)
+            finally:
+                os.close(fd)
     except FileNotFoundError:
         return
+    except UnsafePathError:
+        raise
     except OSError as exc:
         raise UnsafePathError(f"Unsafe credential file {host_file}: {exc.strerror}") from exc
-    try:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-            raise UnsafePathError(f"Credential file is not a single regular file: {host_file}")
-        if stat.S_IMODE(info.st_mode) & 0o077:
-            os.fchmod(fd, stat.S_IMODE(info.st_mode) & ~0o077)
-    finally:
+
+
+def _ensure_mount_point(host_file: Path) -> None:
+    """Create a missing credential file as an empty, owner-only mount target.
+
+    The file is only the target that the read-only snapshot is mounted over,
+    never a bind source.  ``O_EXCL`` and ``O_NOFOLLOW`` keep an entry a task
+    placed there in the meantime untouched.
+    """
+    with open_untrusted_directory(host_file.parent) as directory:
+        try:
+            fd = os.open(
+                host_file.name,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                0o600,
+                dir_fd=directory,
+            )
+        except FileExistsError:
+            return
         os.close(fd)
 
 

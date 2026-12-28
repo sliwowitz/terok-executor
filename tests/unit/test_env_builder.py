@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 import pytest
 from terok_sandbox import SandboxConfig, VolumeSpec
+from terok_util import UnsafePathError
 
 from terok_executor.container.env import (
     ContainerEnvResult,
@@ -1551,6 +1552,56 @@ class TestSharedConfigMountsUnit:
         _shared_config_mounts(roster, tmp_path, inputs_dir=tmp_path / "agent-inputs")
 
         assert stat.S_IMODE(host_cred.stat().st_mode) == 0o400
+
+    def test_missing_credential_gets_owner_only_mount_point(self, roster, tmp_path):
+        """The shadow's mount target exists host-side, so Podman never creates it.
+
+        Otherwise the runtime creates it as the container's root, a subuid on
+        the host, and the next launch cannot clamp that file.
+        """
+        _shared_config_mounts(roster, tmp_path, inputs_dir=tmp_path / "agent-inputs")
+
+        target = tmp_path / "_claude-config" / ".credentials.json"
+        info = target.lstat()
+        assert stat.S_ISREG(info.st_mode)
+        assert info.st_size == 0
+        assert stat.S_IMODE(info.st_mode) == 0o600
+
+    def test_mount_point_keeps_existing_credential(self, roster, tmp_path):
+        """An existing credential is neither truncated nor replaced."""
+        host_cred = tmp_path / "_claude-config" / ".credentials.json"
+        host_cred.parent.mkdir(parents=True)
+        host_cred.write_text('{"phantom": true}')
+
+        _shared_config_mounts(roster, tmp_path, inputs_dir=tmp_path / "agent-inputs")
+
+        assert host_cred.read_text() == '{"phantom": true}'
+
+    def test_empty_foreign_mount_point_is_replaced(self, roster, tmp_path, monkeypatch):
+        """An empty target left by an earlier launch as another uid is recreated as ours."""
+        host_cred = tmp_path / "_claude-config" / ".credentials.json"
+        host_cred.parent.mkdir(parents=True)
+        host_cred.write_bytes(b"")
+        host_cred.chmod(0o644)
+        foreign = host_cred.stat().st_ino
+        monkeypatch.setattr("os.getuid", lambda: host_cred.stat().st_uid + 1)
+
+        _shared_config_mounts(roster, tmp_path, inputs_dir=tmp_path / "agent-inputs")
+
+        assert host_cred.stat().st_ino != foreign
+        assert stat.S_IMODE(host_cred.stat().st_mode) == 0o600
+
+    def test_foreign_credential_with_content_is_refused(self, roster, tmp_path, monkeypatch):
+        """A credential owned by another uid cannot be clamped; the error names it."""
+        host_cred = tmp_path / "_claude-config" / ".credentials.json"
+        host_cred.parent.mkdir(parents=True)
+        host_cred.write_text('{"phantom": true}')
+        host_cred.chmod(0o644)
+        monkeypatch.setattr("os.getuid", lambda: host_cred.stat().st_uid + 1)
+
+        with pytest.raises(UnsafePathError, match="owned by uid"):
+            _shared_config_mounts(roster, tmp_path, inputs_dir=tmp_path / "agent-inputs")
+        assert host_cred.read_text() == '{"phantom": true}'
 
     def test_writable_credential_file_skips_ro_shadow(self, roster, tmp_path):
         """A ``credential_file_writable`` provider (glab) gets no ro shadow.
