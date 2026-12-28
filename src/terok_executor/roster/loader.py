@@ -411,12 +411,15 @@ class AgentRoster:
         both tuples are sorted and de-duplicated for a deterministic bundle.
 
         *exposed_credential_providers* — roster-entry (agent/tool) names whose real
-        credential is exposed in-container; the providers they bind are left
-        reachable (see
-        [`deny_to_vault_hosts`][terok_executor.roster.loader.AgentRoster.deny_to_vault_hosts]).
+        credential is exposed in-container.  Such an agent has no vault in
+        between, so the hosts of the providers they bind move from the deny to
+        the allow: it reaches them with the firewall up too.
         """
         deny = self.deny_to_vault_hosts(exposed_credential_providers=exposed_credential_providers)
         provider_allow = {host for p in self._providers.values() for host in p.egress_allow}
+        for name in self._exposed_provider_names(exposed_credential_providers):
+            if provider := self._providers.get(name):
+                provider_allow |= provider.relayed_hosts()
         return EgressProjection(
             deny_to_vault=tuple(sorted(deny)),
             provider_allow=tuple(sorted(provider_allow)),
