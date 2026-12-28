@@ -541,17 +541,16 @@ def write_login_state(
     return logins
 
 
-def with_task_tokens(login: bytes, tokens: Mapping[str, str]) -> bytes:
-    """Return the content of a login file with the task's own tokens in place of the markers.
+def with_task_token(login: bytes, auth: AuthProvider, tokens: Mapping[str, str]) -> bytes:
+    """Replace the agent's marker with the task token for its bound provider.
 
-    *tokens* maps each provider to the task's phantom token.  The folders that
-    hold the files may serve many tasks, so only the copy that one task mounts
-    can carry its token.  A file with a real credential has no marker, and stays
-    as it is.
+    Only the task's copy carries a token. A real login has no marker, and
+    a missing token for this binding must never fall back to another provider.
     """
-    for provider, marker in _LOGIN_MARKERS.items():
-        if token := tokens.get(provider):
-            login = login.replace(marker.encode(), token.encode())
+    marker = _LOGIN_MARKERS.get(auth.name)
+    token = tokens.get(auth.credential_provider or auth.name)
+    if marker and token:
+        return login.replace(marker.encode(), token.encode())
     return login
 
 
@@ -1282,10 +1281,10 @@ def _write_login_json(path: Path, payload: dict) -> tuple[Path, bytes]:
     return path, data
 
 
-#: Provider → the public text that stands for its token in a login file.
+#: Agent → the public text that stands for a token in its login file.
 _LOGIN_MARKERS = {
-    "anthropic": PHANTOM_CREDENTIALS_MARKER,
-    "openai": CODEX_SHARED_OAUTH_MARKER,
+    "claude": PHANTOM_CREDENTIALS_MARKER,
+    "codex": CODEX_SHARED_OAUTH_MARKER,
 }
 
 #: Agent name → writer of the credential file its CLI reads, without a token in it.

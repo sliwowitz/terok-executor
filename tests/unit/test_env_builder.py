@@ -29,6 +29,7 @@ from terok_executor.container.env import (
     _shared_config_mounts,
     assemble_container_env,
 )
+from terok_executor.credentials.auth import write_login_state
 from terok_executor.integrations.sandbox import (
     CONTAINER_SSH_SIGNER_SOCKET,
     CONTAINER_VAULT_SOCKET,
@@ -1653,6 +1654,32 @@ class TestConfigPatchSecurity:
 
 class TestSharedConfigMountsUnit:
     """Unit tests for the internal shared mount builder."""
+
+    @pytest.mark.parametrize(
+        ("tokens", "expected"),
+        [
+            ({"workopenai": "work"}, "work"),
+            ({"workopenai": "work", "openai": "personal"}, "work"),
+            ({"openai": "personal"}, CODEX_SHARED_OAUTH_MARKER),
+        ],
+    )
+    def test_codex_login_uses_only_its_bound_provider(self, roster, tmp_path, tokens, expected):
+        """The Codex file format identifies the marker, not the account's provider."""
+        codex = dataclasses.replace(
+            roster.auth_providers["codex"], credential_provider="workopenai"
+        )
+        bound = dataclasses.replace(
+            roster, _auth_providers=roster.auth_providers | {"codex": codex}
+        )
+        credential = {"type": "oauth", "account_id": "work-account", "access_token": "secret"}
+        logins = write_login_state(bound, {"workopenai": credential}, tmp_path)
+        volumes = _shared_config_mounts(
+            bound, tmp_path, inputs_dir=tmp_path / "inputs", task_tokens=tokens, logins=logins
+        )
+        shadow = _find_vol(volumes, str(CONTAINER_HOME / ".codex" / "auth.json"))
+        login = json.loads(shadow.host_path.read_text())["tokens"]
+        assert login["account_id"] == "work-account"
+        assert login["access_token"] == login["refresh_token"] == expected
 
     def test_creates_host_dirs(self, roster, tmp_path):
         mounts = _shared_config_mounts(roster, tmp_path, inputs_dir=tmp_path / "agent-inputs")

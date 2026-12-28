@@ -499,7 +499,7 @@ def _shared_config_mounts(
     The snapshot protects pathname resolution; vendor content remains untrusted.
     Missing credentials produce empty snapshots. A snapshot carries this
     task's own token from *task_tokens* where the file has a marker, through
-    [`with_task_tokens`][terok_executor.credentials.auth.with_task_tokens].
+    [`with_task_token`][terok_executor.credentials.auth.with_task_token].
     Existing vendor credentials are re-clamped owner-only because glab rejects
     loose permissions.
 
@@ -517,9 +517,10 @@ def _shared_config_mounts(
     startup (e.g. glab's ``config.yml``), so the read-only shadow would abort
     the tool — it rides the shared mount writable instead.
     """
-    from terok_executor.credentials.auth import with_task_tokens
+    from terok_executor.credentials.auth import with_task_token
 
     specs: list[VolumeSpec] = []
+    auth_providers = roster.auth_providers if task_tokens else {}
 
     for m in roster.mounts:
         host_dir = mounts_base / m.host_dir
@@ -545,7 +546,9 @@ def _shared_config_mounts(
             except FileNotFoundError:
                 credential = b""
         snapshot = inputs_dir / "credential-shadows" / m.host_dir / m.credential_file
-        write_untrusted_bytes(snapshot, with_task_tokens(credential, task_tokens or {}))
+        if task_tokens:
+            credential = with_task_token(credential, auth_providers[m.provider], task_tokens)
+        write_untrusted_bytes(snapshot, credential)
         _ensure_mount_point(host_file)
         container_file = f"{m.container_path}/{m.credential_file}"
         specs.append(VolumeSpec(snapshot, container_file, sharing=Sharing.PRIVATE, read_only=True))
