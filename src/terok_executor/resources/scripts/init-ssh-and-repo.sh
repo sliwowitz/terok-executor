@@ -255,6 +255,9 @@ if [[ -n "${REPO_ROOT:-}" && -n "${CODE_REPO:-}" ]]; then
   initial_clone
   if [[ -d "${REPO_ROOT}/.git" ]]; then
     git config --global --add safe.directory "${REPO_ROOT}" || true
+    # In gatekeeping mode, fetch from origin (the gate), not the real
+    # upstream. The external remote identifies that upstream for tools;
+    # a task with credentials for it can still push there directly.
     require_remote external "${EXTERNAL_REMOTE_URL:-}"
     require_remote gate "${GATE_REMOTE_URL:-}"
     require_remote origin "${CODE_REPO}"

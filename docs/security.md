@@ -36,6 +36,12 @@ This means a compromised agent cannot read, copy, or exfiltrate real
 credentials — they exist only on the host and are never written to
 container-accessible mounts.
 
+It can still *use* them while the container runs.  The signer signs
+for any server the container reaches, and a signature names neither
+the host nor the repository, so a key the vault serves to a task opens
+every repository that key opens — the upstream of the task's own
+project included.  Serve a task only keys whose reach you accept.
+
 See [Vault internals](vault.md) for the full
 architecture, per-agent routing table, and YAML configuration.
 
