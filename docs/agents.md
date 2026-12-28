@@ -15,15 +15,13 @@
 
 ### Updating OpenCode
 
-The `opencode` entry installs OpenCode 2, including for Blablador and other
-provider aliases. Refresh with `terok-executor build --rebuild`. If an older
-store has data, decline the build to postpone, or pass `--yes` to accept
-fresh storage. Images built before storage labels keep their original mounts.
-Do not install a different major inside a running task: that cannot change
-its mounts.
+Refresh with `terok-executor build --rebuild` to install OpenCode 2, including
+for Blablador and other provider aliases. OpenCode is the first agent to use
+[versioned shared mounts](#versioned-shared-mounts). New images use separate
+`.g1` directories for settings, history and state. Older images keep their
+original directories. The build reports the layout without moving any files.
 
-OpenCode 2 uses separate config, data and state directories. The executor
-disables the shared background service because tasks cannot share its socket.
+The executor disables the shared background service because tasks cannot share its socket.
 Provider launches generate task-local configuration, referring to the API key
 through the environment. Vault credentials do not need to be migrated.
 When starting several tasks on a completely empty store, run OpenCode once
@@ -241,20 +239,22 @@ credential filename means no credential file, while `.` is invalid. Invalid host
 paths fail during roster loading. Container-side paths such as `container_mount`
 and `container_path` are independent and may be absolute.
 
-### Changing an agent's storage format
+### Versioned shared mounts
 
-Leave `storage_generation` out (or set it to `0`) for direct mounts. Increase
-this integer only when an installer starts shipping an incompatible **storage
-format**. For example, OpenCode 2 declares `storage_generation: 1`: its
-`_opencode-data` mount uses the sibling directory `_opencode-data.g1` on
-the host. The path inside the container stays the same. The suffix `.gN`
-is reserved. Give a versioned mount a single owner.
+Set `storage_generation` in an agent's roster entry when new images should use
+a separate set of shared directories. It versions the mount layout, not the
+agent binary or its config syntax. Leave it out (or set it to `0`) to use the
+original directories. Increase it only when the agent needs a fresh set.
+
+For example, OpenCode declares `storage_generation: 1`: its `_opencode-data`
+mount uses the sibling directory `_opencode-data.g1` on the host. The path
+inside the container stays the same. The suffix `.gN` is reserved. Give a
+versioned mount a single owner.
 
 The L1 label `ai.terok.storage-generations` records each installed entry's
 generation. The runner reads the actual image, not the current installer, to
 choose directories. It never copies, merges, converts, or deletes prior stores.
-This is not binary version detection: check vendor changes when maintaining
-an installer. For custom launches, use the same `roster.for_image(image.labels)`
+For custom launches, use the same `roster.for_image(image.labels)`
 for `AgentConfigSpec.roster` and `assemble_container_env`.
 
 ## Custom providers

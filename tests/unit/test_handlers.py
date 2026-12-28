@@ -28,7 +28,7 @@ from terok_executor.commands import (
     _handle_stop,
     _remove_images,
 )
-from terok_executor.container.build import ImageBuilder, ImageSet
+from terok_executor.container.build import BuildError, ImageBuilder, ImageSet
 
 # ── _handle_auth ────────────────────────────────────────────
 
@@ -86,73 +86,35 @@ def test_handle_auth_empty_api_key_raises() -> None:
 # ── _handle_build ───────────────────────────────────────────
 
 
-def test_storage_warning_distinguishes_cached_image_from_rebuild(tmp_path: Path) -> None:
-    """Reusing a v1 cache is safe; refreshing its agents starts a separate history."""
-    data = tmp_path / "_opencode-data"
-    data.mkdir()
-    (data / "history").write_text("v1")
-    builder = ImageBuilder()
-    with (
-        mock.patch("terok_executor.container.build._image_exists", return_value=True),
-        mock.patch("terok_executor.integrations.sandbox.PodmanRuntime") as runtime,
-    ):
-        cached = runtime.return_value.image.return_value.inspect
-        cached.return_value.labels = {}
-        assert builder.storage_transition_warning(tmp_path, ("blablador",)) is None
-        warning = builder.storage_transition_warning(tmp_path, ("blablador",), rebuild=True)
-        assert warning and "OpenCode" in warning
-        assert builder.storage_transition_warning(tmp_path, ("claude",), rebuild=True) is None
-        cached.assert_called_once()
-    assert not (tmp_path / "_opencode-data.g1").exists()
-
-
-def test_postponing_storage_change_keeps_old_image() -> None:
-    """Non-interactive builds require a deliberate opt-in to fresh storage."""
-    with (
-        mock.patch("terok_executor.container.build.ImageBuilder") as cls,
-        mock.patch("sys.stdin.isatty", return_value=False),
-    ):
-        builder = cls.return_value
-        builder.storage_transition_warning.return_value = "Fresh storage"
-        with pytest.raises(SystemExit, match="postponed"):
-            _handle_build(rebuild=True)
-        builder.build_base.assert_not_called()
-        _handle_build(rebuild=True, yes=True)
-        builder.build_base.assert_called_once()
-
-
-def test_first_run_storage_change_requires_an_explicit_answer() -> None:
-    """End of input postpones an interactive build; a later yes permits it."""
-    with (
-        mock.patch("terok_executor.container.build.ImageBuilder") as cls,
-        mock.patch("sys.stdin.isatty", return_value=True),
-        mock.patch("builtins.input", side_effect=[EOFError, "yes"]),
-    ):
-        builder = cls.return_value
-        builder.storage_transition_warning.return_value = "Fresh storage"
-        with pytest.raises(SystemExit, match="postponed"):
-            _build_images_with_banner("fedora:44", "rpm")
-        builder.build_base.assert_not_called()
-        _build_images_with_banner("fedora:44", "rpm")
-        builder.build_base.assert_called_once()
-
-
 def test_handle_build_routes_through_image_builder() -> None:
     """``_handle_build`` calls ``ImageBuilder(base, family).build_base()``."""
     images = ImageSet(l0="l0:tag", l1="l1:tag")
     with mock.patch("terok_executor.container.build.ImageBuilder") as cls:
-        cls.return_value.storage_transition_warning.return_value = None
         cls.return_value.build_base.return_value = images
         _handle_build(base="fedora:44", family="rpm", agents="claude", sidecar=False)
     cls.assert_called_once_with("fedora:44", family="rpm")
     cls.return_value.build_base.assert_called_once()
 
 
+@pytest.mark.parametrize("first_run", [False, True])
+def test_build_failure_reaches_the_operator_without_a_prompt(first_run: bool) -> None:
+    """Unattended builds report the actual image failure, including during setup."""
+    with (
+        mock.patch.object(ImageBuilder, "build_base", side_effect=BuildError("L1 failed")),
+        mock.patch("builtins.input") as prompt,
+        pytest.raises(SystemExit, match="L1 failed"),
+    ):
+        if first_run:
+            _build_images_with_banner("fedora:44", None)
+        else:
+            _handle_build(agents="opencode", rebuild=True)
+    prompt.assert_not_called()
+
+
 def test_handle_build_sidecar_flag_builds_sidecar() -> None:
     """``sidecar=True`` triggers ``build_sidecar`` after the L0/L1 build."""
     images = ImageSet(l0="l0", l1="l1")
     with mock.patch("terok_executor.container.build.ImageBuilder") as cls:
-        cls.return_value.storage_transition_warning.return_value = None
         cls.return_value.build_base.return_value = images
         cls.return_value.build_sidecar.return_value = "sidecar:tag"
         _handle_build(base="fedora:44", family=None, agents="all", sidecar=True)
@@ -187,7 +149,6 @@ def test_build_images_with_banner_routes_through_image_builder(
 ) -> None:
     """Friendly first-run wrapper calls ``ImageBuilder.build_base()``."""
     with mock.patch("terok_executor.container.build.ImageBuilder") as cls:
-        cls.return_value.storage_transition_warning.return_value = None
         cls.return_value.build_base.return_value = ImageSet(l0="L0", l1="L1")
         _build_images_with_banner("fedora:44", None)
     cls.assert_called_once_with("fedora:44", family=None)

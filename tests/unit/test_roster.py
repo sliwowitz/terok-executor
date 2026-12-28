@@ -13,7 +13,6 @@ from unittest.mock import patch
 
 import pytest
 from pydantic import ValidationError
-from terok_util import UnsafePathError
 
 from terok_executor.credentials.auth import AuthProvider
 from terok_executor.provider.providers import Agent
@@ -1039,7 +1038,7 @@ class TestToadWrapperCoverage:
 
 
 class TestImageStorageGenerations:
-    """An image, not today's roster, chooses the shared format it can write."""
+    """The image, not today's roster, chooses the shared directories a task uses."""
 
     @pytest.fixture
     def roster(self, tmp_path: Path) -> AgentRoster:
@@ -1124,26 +1123,3 @@ class TestImageStorageGenerations:
             roster.for_image(
                 {AGENTS_LABEL: "opencode,vibe", STORAGE_GENERATIONS_LABEL: json.dumps({"vibe": 0})}
             )
-
-    @pytest.mark.parametrize("source", ["_opencode-data", "_opencode-data.g1"])
-    def test_prior_format_has_content_and_replacement_does_not(
-        self, roster: AgentRoster, tmp_path: Path, source: str
-    ) -> None:
-        selection = frozenset({"opencode"})
-        prior = tmp_path / source
-        prior.mkdir()
-        assert roster.storage_transitions(tmp_path, selection) == ()
-        (prior / "history").touch()
-        (tmp_path / "_opencode-config.g2").mkdir()
-        (tmp_path / "_opencode-config.g2" / "config").touch()
-        current = tmp_path / "_opencode-data.g2"
-        current.mkdir()
-        assert roster.storage_transitions(tmp_path, selection) == ("OpenCode",)
-        assert roster.storage_transitions(tmp_path, frozenset({"vibe"})) == ()
-        (current / "history").touch()
-        assert roster.storage_transitions(tmp_path, selection) == ()
-
-    def test_checks_never_follow_store_symlinks(self, roster: AgentRoster, tmp_path: Path) -> None:
-        (tmp_path / "_opencode-data").symlink_to(tmp_path / "private", target_is_directory=True)
-        with pytest.raises(UnsafePathError):
-            roster.storage_transitions(tmp_path, frozenset({"opencode"}))

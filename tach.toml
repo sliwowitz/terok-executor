@@ -141,7 +141,6 @@ depends_on = [
 [[modules]]
 path = "terok_executor.container.build"
 depends_on = [
-    "terok_executor.integrations.sandbox",
     "terok_executor.task_files","terok_executor.roster", "terok_executor.roster.storage",
 ]
 
