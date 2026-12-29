@@ -188,15 +188,18 @@ def _deliver_vibe(provider: str, base_url: str, token_var: str) -> tuple[list[st
     name. Only Mistral uses the native backend and its model catalog; other
     providers keep the generic OpenAI-compatible backend.
     """
-    entry = [
-        {
-            "name": _VIBE_ACTIVE_PROVIDER,
-            "api_base": base_url,
-            "api_key_env_var": token_var,
-            "backend": "mistral" if provider == "mistral" else "generic",
-        }
-    ]
-    return [], {"VIBE_PROVIDERS": json.dumps(entry)}
+    entry: dict[str, str | bool] = {
+        "name": _VIBE_ACTIVE_PROVIDER,
+        "api_base": base_url,
+        "api_key_env_var": token_var,
+        "backend": "generic",
+    }
+    if provider == "mistral":
+        # VIBE_PROVIDERS replaces the entire entry patched by vibe.yaml.
+        entry.update(
+            backend="mistral", browser_auth_allow_origin_rewrite=True, preserve_api_base=True
+        )
+    return [], {"VIBE_PROVIDERS": json.dumps([entry])}
 
 
 def _toml_str(value: str) -> str:

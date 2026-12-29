@@ -68,6 +68,10 @@ WORKSPACE_ROOT = Path("/workspace")
 
 # ── Provider endpoints used by roster tests ─────────────────────────────────
 
+MISTRAL_API_HOST = "api.mistral.ai"
+MISTRAL_CONSOLE_HOST = "console.mistral.ai"
+"""The Mistral inference and account hosts reached only through the vault."""
+
 EXAMPLE_PROVIDER_HOST = "api.example.com"
 EXAMPLE_PROVIDER_UPSTREAM = f"https://{EXAMPLE_PROVIDER_HOST}"
 """Synthetic endpoint used by custom-provider examples and schema tests."""

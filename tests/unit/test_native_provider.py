@@ -220,12 +220,23 @@ class TestVibeDelivery:
     """``_deliver_vibe`` renders a ``VIBE_PROVIDERS`` env entry; no file is written."""
 
     @pytest.mark.parametrize(
-        ("provider", "backend"), [("mistral", "mistral"), ("openrouter", "generic")]
+        ("provider", "settings"),
+        [
+            (
+                "mistral",
+                {
+                    "backend": "mistral",
+                    "browser_auth_allow_origin_rewrite": True,
+                    "preserve_api_base": True,
+                },
+            ),
+            ("openrouter", {"backend": "generic"}),
+        ],
     )
     def test_repoints_active_provider_via_env(
-        self, np: ModuleType, provider: str, backend: str
+        self, np: ModuleType, provider: str, settings: dict
     ) -> None:
-        """Vault routing retains native discovery only for the Mistral provider."""
+        """Only native Mistral gets catalog discovery and proxied account reads."""
         token_var = f"TEROK_PROVIDER_{provider.upper()}_TOKEN"
         args, env = np._deliver_vibe(provider, _OPENAI_CHAT_BASE, token_var)
         assert args == []
@@ -235,7 +246,7 @@ class TestVibeDelivery:
                 "name": "mistral",  # active-provider name is preserved
                 "api_base": _OPENAI_CHAT_BASE,
                 "api_key_env_var": token_var,
-                "backend": backend,
+                **settings,
             }
         ]
 

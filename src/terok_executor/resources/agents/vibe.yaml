@@ -51,6 +51,7 @@ provider:
   credential_file: .env
   token_env:
     _default: MISTRAL_API_KEY
+  base_url_env: VIBE_CONSOLE_BASE_URL
   config_patch:
     file: config.toml
     toml_table: providers
@@ -62,6 +63,10 @@ provider:
       api_base: "{{ vault_url }}/v1"
       api_key_env_var: MISTRAL_API_KEY
       backend: mistral
+      # Vibe otherwise skips account reads on a local console, and a tenant
+      # URL returned by /whoami could replace the vault's inference URL.
+      browser_auth_allow_origin_rewrite: true
+      preserve_api_base: true
 
 auth:
   host_dir: _vibe-config
