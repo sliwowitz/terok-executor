@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = ">=3.12, <3.16"
 resolution-markers = [
     "python_full_version >= '3.15'",
@@ -2676,7 +2676,6 @@ requires-dist = [
 [[package]]
 name = "terok-executor"
 source = { editable = "." }
-default-groups = ["dev", "test"]
 dependencies = [
     { name = "agent-client-protocol" },
     { name = "jinja2" },
@@ -2725,7 +2724,7 @@ requires-dist = [
     { name = "pydantic", specifier = "~=2.13" },
     { name = "rich", specifier = "~=15.0" },
     { name = "ruamel-yaml", specifier = "==0.19.1" },
-    { name = "terok-sandbox", git = "https://github.com/sliwowitz/terok-sandbox?rev=fix%2Frecover-task-removal" },
+    { name = "terok-sandbox", url = "https://github.com/terok-ai/terok-sandbox/releases/download/v0.7.2a5/terok_sandbox-0.7.2a5-py3-none-any.whl" },
     { name = "terok-util", url = "https://github.com/terok-ai/terok-util/releases/download/v0.5.1a1/terok_util-0.5.1a1-py3-none-any.whl" },
     { name = "tomli-w", specifier = "~=1.2" },
 ]
@@ -2760,8 +2759,8 @@ test = [
 
 [[package]]
 name = "terok-sandbox"
-version = "0.7.2a5.dev569+g597dbea80"
-source = { git = "https://github.com/sliwowitz/terok-sandbox?rev=fix%2Frecover-task-removal#597dbea802f4f2c3a5e7adec32d45a623b02a0f1" }
+version = "0.7.2a5"
+source = { url = "https://github.com/terok-ai/terok-sandbox/releases/download/v0.7.2a5/terok_sandbox-0.7.2a5-py3-none-any.whl" }
 dependencies = [
     { name = "aiohttp" },
     { name = "cryptography" },
@@ -2776,6 +2775,26 @@ dependencies = [
     { name = "terok-clearance" },
     { name = "terok-shield" },
     { name = "terok-util" },
+]
+wheels = [
+    { url = "https://github.com/terok-ai/terok-sandbox/releases/download/v0.7.2a5/terok_sandbox-0.7.2a5-py3-none-any.whl", hash = "sha256:fb77ca2545b0f2633fa4ede0eecb272de898d73709ab813c7aff3c7ee674654f" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "aiohttp", specifier = "~=3.14.3" },
+    { name = "cryptography", specifier = ">=50,<52" },
+    { name = "jinja2", specifier = "~=3.1" },
+    { name = "keyring", specifier = "~=25.7" },
+    { name = "packaging", specifier = "~=26.3" },
+    { name = "platformdirs", specifier = "~=4.12" },
+    { name = "prompt-toolkit", specifier = "~=3.0" },
+    { name = "pydantic", specifier = "~=2.13" },
+    { name = "ruamel-yaml", specifier = "==0.19.1" },
+    { name = "sqlcipher3", specifier = "==0.6.5" },
+    { name = "terok-clearance", url = "https://github.com/terok-ai/terok-clearance/releases/download/v0.8.4a1/terok_clearance-0.8.4a1-py3-none-any.whl" },
+    { name = "terok-shield", url = "https://github.com/terok-ai/terok-shield/releases/download/v0.10.1a2/terok_shield-0.10.1a2-py3-none-any.whl" },
+    { name = "terok-util", url = "https://github.com/terok-ai/terok-util/releases/download/v0.5.1a1/terok_util-0.5.1a1-py3-none-any.whl" },
 ]
 
 [[package]]

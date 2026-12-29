@@ -34,7 +34,7 @@ dynamic = ["version"]
 # Dependency pins follow the policy in AGENTS.md ("Dependency Pinning &
 # pyproject.toml Hygiene").  Keep the dependency list comment-free.
 dependencies = [
-    "terok-sandbox @ git+https://github.com/sliwowitz/terok-sandbox@fix/recover-task-removal",
+    "terok-sandbox @ https://github.com/terok-ai/terok-sandbox/releases/download/v0.7.2a5/terok_sandbox-0.7.2a5-py3-none-any.whl",
     "terok-util @ https://github.com/terok-ai/terok-util/releases/download/v0.5.1a1/terok_util-0.5.1a1-py3-none-any.whl",
     "ruamel.yaml==0.19.1",
     "Jinja2~=3.1",
@@ -92,7 +92,7 @@ allow-direct-references = true
 
 [tool.hatch.version]
 source = "vcs"
-fallback-version = "0.5.2a4"
+fallback-version = "0.5.2a5"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/terok_executor"]
