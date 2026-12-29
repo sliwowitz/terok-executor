@@ -30,6 +30,7 @@ from terok_executor.container.env import (
     assemble_container_env,
 )
 from terok_executor.credentials.auth import write_login_state
+from terok_executor.credentials.vault_config import resolve_vault_location
 from terok_executor.integrations.sandbox import (
     CONTAINER_SSH_SIGNER_SOCKET,
     CONTAINER_VAULT_SOCKET,
@@ -42,7 +43,13 @@ from terok_executor.vault_addr import (
     LOOPBACK_VAULT_TLS_PORT,
     VAULT_TLS_CERT,
 )
-from tests.constants import CONTAINER_HOME, EXAMPLE_PROVIDER_HOST, EXAMPLE_PROVIDER_UPSTREAM
+from tests.constants import (
+    CONTAINER_HOME,
+    EXAMPLE_PROVIDER_HOST,
+    EXAMPLE_PROVIDER_UPSTREAM,
+    MISTRAL_API_HOST,
+    MISTRAL_CONSOLE_HOST,
+)
 from tests.unit.conftest import TEST_VAULT_PASSPHRASE
 
 _EXAMPLE_MODEL = "example-chat"
@@ -678,6 +685,23 @@ class TestVaultTokenInjection:
         assert result.env["CLAUDE_CODE_OAUTH_TOKEN"].startswith("terok-p-")
         # API key env var must NOT be set when OAuth credential is stored
         assert "ANTHROPIC_API_KEY" not in result.env
+
+    def test_vibe_console_and_inference_share_the_vault(
+        self, workspace, envs_dir, roster, tmp_path
+    ):
+        """One phantom reaches two Mistral upstreams, neither directly from the task."""
+        cfg = _make_vault_db(tmp_path, "mistral")
+        spec = _spec(workspace, envs_dir, agent_name="vibe")
+        with patch("terok_executor.integrations.sandbox.SandboxConfig", return_value=cfg):
+            result = assemble_container_env(spec, roster, caller_manages_vault=False)
+
+        assert result.env["VIBE_CONSOLE_BASE_URL"] == resolve_vault_location().url
+        assert result.env["MISTRAL_API_KEY"].startswith("terok-p-")
+        assert result.env["MISTRAL_API_KEY"] == result.env["TEROK_PROVIDER_MISTRAL_TOKEN"]
+        route = json.loads(cfg.routes_path.read_text())["mistral"]
+        assert route["upstream"] == f"https://{MISTRAL_API_HOST}"
+        assert route["path_upstreams"] == {"/api/vibe/": f"https://{MISTRAL_CONSOLE_HOST}"}
+        assert {MISTRAL_API_HOST, MISTRAL_CONSOLE_HOST} <= set(result.egress.deny_to_vault)
 
     def test_codex_apps_receives_same_phantom_token(self, workspace, envs_dir, roster, tmp_path):
         """Codex's Apps MCP bearer aliases the protected OpenAI handle."""
@@ -1328,9 +1352,11 @@ class TestSharedConfigPatches:
         # in-container bridge re-targets ``localhost:9419`` to either a unix
         # socket (socket mode) or the host's per-container TCP port (tcp mode),
         # so config patches always pin to the well-known loopback endpoint.
-        assert "localhost:9419" in mistral["api_base"]
+        assert mistral["api_base"] == f"{resolve_vault_location().url}/v1"
         assert mistral["api_key_env_var"] == "MISTRAL_API_KEY"
         assert mistral["backend"] == "mistral"
+        assert mistral["browser_auth_allow_origin_rewrite"] is True
+        assert mistral["preserve_api_base"] is True
 
         codex_cfg = tomllib.loads((codex_dir / "config.toml").read_text())
         # No stored credential → falls back to the route's declared type (oauth),

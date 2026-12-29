@@ -11,5 +11,8 @@ auth:
     header: Authorization
     prefix: "Bearer "
 
+path_upstreams:
+  /api/vibe/: https://console.mistral.ai
+
 serves:
   openai-chat: "/v1"
