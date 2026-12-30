@@ -882,6 +882,9 @@ class _RecordingClient:
 
     async def auth_status_update(self, **kw: Any) -> None:
         self.calls.append(("auth_status_update", kw))
+
+    async def quota_status_update(self, **kw: Any) -> None:
+        self.calls.append(("quota_status_update", kw))
         return None
 
 
@@ -1009,6 +1012,7 @@ _SESSION_SCOPED_1X = ("delete_session", "archive_session", "unarchive_session", 
 
 _SESSION_LESS_1X: tuple[tuple[str, dict[str, Any]], ...] = (
     ("auth_status", {}),
+    ("quota_status", {}),
     ("logout", {}),
     ("list_providers", {}),
     ("disable_provider", {"provider_id": "local"}),
@@ -1337,3 +1341,8 @@ class TestSdk1ClientForwarders:
             "auth_status_update",
             {"state": "authenticated", "accounts": None},
         )
+
+    def test_quota_status_update_forwards(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        proxy, _backend, client = _bound_proxy(monkeypatch)
+        asyncio.run(proxy.quota_status_update(pools=[]))
+        assert client.calls[-1] == ("quota_status_update", {"pools": []})

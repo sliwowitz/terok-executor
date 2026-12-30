@@ -155,6 +155,10 @@ class _ProbeClient(Client):
         """Swallow — the probe reads models, not the sign-in state."""
         return None
 
+    async def quota_status_update(self, *_: object, **__: object) -> None:
+        """Swallow — the probe reads models, not the quota."""
+        return None
+
     async def ext_method(self, _name: str, _payload: dict[str, Any]) -> NoReturn:
         """Fast-fail — probe doesn't carry extension surfaces."""
         _not_supported_during_probe("ext")

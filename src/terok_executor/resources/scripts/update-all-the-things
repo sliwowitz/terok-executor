@@ -85,7 +85,7 @@ if ! command -v unzip >/dev/null 2>&1; then
 fi
 
 echo -e "\n=== Update ALL the Things: SonarScanner CLI ===\n" \
-    && SONAR_VERSION="8.0.1.6346" \
+    && SONAR_VERSION="8.5.0.16571" \
     && curl -fsSL -o /tmp/sonar-scanner.zip \
         "https://binaries.sonarsource.com/Distribution/sonar-scanner-cli/sonar-scanner-cli-${SONAR_VERSION}-${SONAR_SA}.zip" \
     && rm -rf /opt/sonar-scanner \

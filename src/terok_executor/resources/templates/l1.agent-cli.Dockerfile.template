@@ -40,7 +40,7 @@ RUN set -eux; \
       aarch64) ARCH=arm64 ;; \
       *) echo "Unsupported arch: $(uname -m)" >&2; exit 1 ;; \
     esac; \
-    YQ_VERSION=v4.52.4; \
+    YQ_VERSION=v4.55.1; \
     curl -fsSL -o /usr/local/bin/yq \
       "https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/yq_linux_${ARCH}"; \
     chmod +x /usr/local/bin/yq; \
