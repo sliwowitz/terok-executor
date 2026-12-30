@@ -150,6 +150,9 @@ class VaultRoute:
     layer skips these providers when re-applying denies after ``shield
     down`` — credential containment alone keeps the API safe.
 
+    Also set it on an API host that shares its *addresses* with unrelated
+    services: the firewall denies by address, so it cannot tell them apart.
+
     Examples: ``gitlab.com`` (API + ``git push``), ``sonarcloud.io``
     (API + project pages + docs + badges).
     """
@@ -338,7 +341,7 @@ class Provider:
     """OAuth refresh config: ``{token_url, client_id, scope}``."""
 
     shared_domain: bool = False
-    """Whether the upstream host also serves non-API traffic (docs, ``git push``…).
+    """Whether the upstream host or its addresses also serve other traffic (docs, ``git push``…).
 
     See [`VaultRoute.shared_domain`][terok_executor.roster.types.VaultRoute.shared_domain].
     """

@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 Jiri Vyskocil
+# SPDX-FileCopyrightText: 2026 Tim Hanel
 # SPDX-License-Identifier: Apache-2.0
 
 # Google — the Gemini API, reached with a Gemini API key. The `antigravity`
@@ -15,6 +15,11 @@ auth:
   api_key:
     header: x-goog-api-key
     prefix: ""
+
+# Google answers for this host on the addresses that also serve Drive, Sheets,
+# Gmail and more. The firewall denies by address, so a deny would block those in
+# every task. The vault still holds the key: a direct call has nothing to sign with.
+shared_domain: true
 
 # What agy reaches with its own login. Open only while that login is exposed.
 egress:

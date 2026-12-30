@@ -716,6 +716,18 @@ class TestProviderModelMetadata:
         models = result["registrations"][0]["config"]["models"]
         assert [model["id"] for model in models] == [_EXAMPLE_MODEL, "another-model"]
 
+    def test_pi_leaves_out_a_provider_it_cannot_talk_to(self, tmp_path: Path) -> None:
+        """A ``gemini`` handle must not be registered as an OpenAI-style endpoint."""
+        result = _run_pi_extension(
+            tmp_path,
+            {
+                "TEROK_PROVIDER_GOOGLE_BASE_GEMINI": _LOOPBACK,
+                "TEROK_PROVIDER_GOOGLE_TOKEN": "tok",
+            },
+        )
+
+        assert result == {"fetchCalls": 0, "registrations": []}
+
     def test_opencode_refreshes_a_changed_provider_label(
         self, ocp: ModuleType, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -891,6 +903,14 @@ class TestPiProvider:
             "PATH": "/usr/bin",
         }
         assert pp.usable_providers(env) == {"blablador", "anthropic"}  # both from handles
+
+    def test_a_provider_pi_cannot_talk_to_is_not_usable(self, pp: ModuleType) -> None:
+        """Pi has no API type for the ``gemini`` protocol, so the google handle is not Pi's."""
+        env = {
+            "TEROK_PROVIDER_GOOGLE_BASE_GEMINI": "http://x",
+            "TEROK_PROVIDER_OPENROUTER_BASE_OPENAI_CHAT": "http://x",
+        }
+        assert pp.usable_providers(env) == {"openrouter"}
 
     def test_explicit_scopes_via_env_and_forwards_flag(
         self, pp: ModuleType, monkeypatch: pytest.MonkeyPatch

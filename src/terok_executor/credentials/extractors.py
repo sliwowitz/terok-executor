@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: 2026 Jiri Vyskocil
+# SPDX-FileCopyrightText: 2026 Tim Hanel
 # SPDX-License-Identifier: Apache-2.0
 
 """Extracts vendor-specific credentials from auth container mounts.

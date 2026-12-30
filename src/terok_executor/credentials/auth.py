@@ -1,5 +1,6 @@
 # SPDX-FileCopyrightText: 2025 Jiri Vyskocil
 # SPDX-FileCopyrightText: 2026 Andreas Knüpfer
+# SPDX-FileCopyrightText: 2026 Tim Hanel
 # SPDX-License-Identifier: Apache-2.0
 
 """Authenticates AI coding agents via the vendor's own login or an API key.
@@ -109,7 +110,7 @@ class AuthProvider:
     login_exposed_only: bool = False
     """Whether the login's credential must never enter the vault.
 
-    For vendors that prohibit using the token outside their own runtime. The
+    For a login that only the vendor's own CLI holds and renews. The
     login is offered only when the caller exposes the credential in the
     container (``expose_token``); without that it is refused, not captured."""
 

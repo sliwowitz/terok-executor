@@ -126,14 +126,14 @@ export default async function registerProviders(pi: any) {
 
     for (const [provider, byProtocol] of Object.entries(basesByProvider)) {
         if (only && provider !== only) continue;
-        const protocol =
-            PROTOCOL_PREFERENCE.find((p) => byProtocol[p]) ?? Object.keys(byProtocol)[0];
+        const protocol = PROTOCOL_PREFERENCE.find((p) => byProtocol[p]);
+        if (!protocol) continue; // e.g. gemini: Pi has no API type for it here
         const baseUrl = byProtocol[protocol];
         const tokenVar = `TEROK_PROVIDER_${provider.toUpperCase()}_TOKEN`;
         const providerVar = `TEROK_PROVIDER_${provider.toUpperCase()}`;
         const config: Record<string, unknown> = {
             baseUrl,
-            api: PROTOCOL_API[protocol] ?? "openai-completions",
+            api: PROTOCOL_API[protocol],
         };
         if (env[`${providerVar}_LABEL`]) config.name = env[`${providerVar}_LABEL`];
         if (env[tokenVar]) config.apiKey = `$${tokenVar}`;

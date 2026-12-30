@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 Jiri Vyskocil
+# SPDX-FileCopyrightText: 2026 Tim Hanel
 # SPDX-License-Identifier: Apache-2.0
 
 roster_version: 3
@@ -32,9 +32,7 @@ wrapper:
 #
 # - Gemini API key: vault-routed through resources/providers/google.yaml. The
 #   agy shim (scripts/terok-agy) selects it when the task holds no login.
-# - Google login (AI Pro/Ultra): never enters the vault. Google's Antigravity
-#   terms prohibit using its OAuth tokens outside the official runtime
-#   (https://antigravity.google/terms), so the login works only in the
+# - Google login (AI Pro/Ultra): never enters the vault. It works only in the
 #   experimental exposed mode, where agy itself holds and renews the token.
 protocol: gemini
 provider:

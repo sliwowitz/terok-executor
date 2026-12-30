@@ -48,8 +48,12 @@ _PROVIDER_ENV = "TEROK_PROVIDER"
 _SCOPE_ENV = "TEROK_PI_PROVIDER"
 """Per-invocation scope the vault-routing extension reads to register only one provider."""
 
-_BASE_VAR = re.compile(r"^TEROK_PROVIDER_([A-Za-z0-9]+)_BASE_")
-"""Materialized handle ``TEROK_PROVIDER_<NAME>_BASE_<PROTO>`` — one per usable provider."""
+_BASE_VAR = re.compile(
+    r"^TEROK_PROVIDER_([A-Za-z0-9]+)_BASE_(?:OPENAI_CHAT|OPENAI_RESPONSES|ANTHROPIC_MESSAGES)$"
+)
+"""Materialized handle ``TEROK_PROVIDER_<NAME>_BASE_<PROTO>`` for a protocol Pi speaks.
+
+The protocols are those ``pi-vault-routes.ts`` maps to a Pi API type."""
 
 _INSTRUCTIONS_PATH = "/home/dev/.terok/input/instructions.md"
 """Container path of the resolved terok per-task system instructions."""
@@ -69,7 +73,7 @@ def usable_providers(env: dict[str, str]) -> set[str]:
     """Return the provider names Pi can actually use in this container.
 
     A provider is usable when the env builder materialized a handle for it
-    (``TEROK_PROVIDER_<NAME>_BASE_<PROTOCOL>``).  Both vault-routed and
+    (``TEROK_PROVIDER_<NAME>_BASE_<PROTOCOL>``) in a protocol Pi speaks.  Both vault-routed and
     exposed-credential providers are materialized this way, so the set is uniform.
     """
     return {m.group(1).lower() for k in env if (m := _BASE_VAR.match(k))}

@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 Jiri Vyskocil
+# SPDX-FileCopyrightText: 2026 Tim Hanel
 # SPDX-License-Identifier: Apache-2.0
 
 """Antigravity: where its two credentials may go, and how the shim picks one."""
@@ -13,7 +13,11 @@ from pathlib import Path
 import pytest
 
 from terok_executor.container.env import _materialize_exposed_providers, _shared_config_mounts
-from terok_executor.credentials.auth import _capture_credentials, prepare_login_session
+from terok_executor.credentials.auth import (
+    _capture_credentials,
+    exposed_logins,
+    prepare_login_session,
+)
 from terok_executor.credentials.extractors import extract_credential
 from terok_executor.credentials.vendor_files import ANTIGRAVITY_SESSION_FILE, ANTIGRAVITY_TOKEN_FILE
 from terok_executor.provider.wrappers import EXPOSED_LOGINS_ENV
@@ -72,6 +76,13 @@ class TestLoginStaysOutOfTheVault:
         _write_login(tmp_path / "_antigravity-config")
         assert _materialize_exposed_providers(AgentRoster.shared(), tmp_path, _EXPOSED) == named
 
+    def test_a_listing_finds_the_login_in_the_folder(self, tmp_path: Path) -> None:
+        """No handle stands for it, so terok's launch check depends on this reading."""
+        roster = AgentRoster.shared()
+        assert exposed_logins(roster, tmp_path, _EXPOSED) == frozenset()
+        _write_login(tmp_path / "_antigravity-config")
+        assert exposed_logins(roster, tmp_path, _EXPOSED) == _EXPOSED
+
     def test_unfinished_login_is_rejected(self, tmp_path: Path) -> None:
         _write_login(tmp_path, refresh_token="")
         with pytest.raises(ValueError, match="No finished Antigravity login"):
@@ -94,9 +105,13 @@ def test_login_hosts_open_only_in_exposed_mode() -> None:
     roster = AgentRoster.shared()
     login_host = "daily-cloudcode-pa.googleapis.com"
     assert login_host not in roster.compose_egress().provider_allow
-    assert "generativelanguage.googleapis.com" in roster.compose_egress().deny_to_vault
     exposed = roster.compose_egress(exposed_credential_providers=_EXPOSED)
     assert login_host in exposed.provider_allow
+
+
+def test_gemini_api_host_is_never_denied() -> None:
+    """The deny works by address, and Google serves Drive, Sheets, Gmail… from the same ones."""
+    assert "generativelanguage.googleapis.com" not in AgentRoster.shared().deny_to_vault_hosts()
 
 
 class TestShim:

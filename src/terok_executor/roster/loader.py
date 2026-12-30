@@ -362,10 +362,11 @@ class AgentRoster:
         (upstream + path overrides + OAuth-refresh endpoint) — the agent must
         reach those *only* through the loopback vault.  Two classes are skipped:
 
-        - **``shared_domain`` providers** (``gitlab.com``, ``sonarcloud.io``):
-          the API rides an apex that also serves ``git push`` / docs, so a
-          host-level deny would kill legitimate traffic; credential containment
-          carries the weight instead.
+        - **``shared_domain`` providers** (``gitlab.com``, ``sonarcloud.io``,
+          the Gemini API): the API rides an apex that also serves ``git push`` /
+          docs, or addresses that also serve other APIs, so a host-level deny
+          would kill legitimate traffic; credential containment carries the
+          weight instead.
         - the providers bound by **``exposed_credential_providers``** — roster-entry
           (agent/tool) names in terok's experimental ``expose_oauth_token`` mode,
           where the agent holds its *real* credential in-container (vault bypassed)

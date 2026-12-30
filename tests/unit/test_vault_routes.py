@@ -124,6 +124,10 @@ class TestSharedDomain:
         """gitlab.com hosts both API and ``git push`` traffic."""
         assert AgentRoster.shared().vault_routes["gitlab"].shared_domain is True
 
+    def test_google_is_shared_domain(self) -> None:
+        """The Gemini API shares its addresses with Google's other APIs."""
+        assert AgentRoster.shared().vault_routes["google"].shared_domain is True
+
     def test_sonarcloud_is_shared_domain(self) -> None:
         """sonarcloud.io hosts API + project pages + docs + badges."""
         assert AgentRoster.shared().vault_routes["sonarcloud"].shared_domain is True

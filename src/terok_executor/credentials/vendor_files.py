@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: 2026 Jiri Vyskocil
+# SPDX-FileCopyrightText: 2026 Tim Hanel
 # SPDX-License-Identifier: Apache-2.0
 
 """Pydantic models describing the credential files we read from third-party CLIs.

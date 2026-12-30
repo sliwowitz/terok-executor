@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: 2026 Jiri Vyskocil
+# SPDX-FileCopyrightText: 2026 Tim Hanel
 # SPDX-License-Identifier: Apache-2.0
 
 """Assembles container environment variables and volume mounts for agent launches.
@@ -730,7 +731,7 @@ def _materialize_exposed_providers(
     env = {EXPOSED_LOGINS_ENV: ",".join(exposed)} if exposed else {}
     for entry in exposed:
         auth_info = roster.auth_providers[entry]
-        # A login its vendor confines to its own runtime is not offered to other harnesses.
+        # A login that stays with the vendor's own CLI is not offered to other harnesses.
         if auth_info.login_exposed_only:
             continue
         provider = roster.providers.get(auth_info.credential_provider or entry)
