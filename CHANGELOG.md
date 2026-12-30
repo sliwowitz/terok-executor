@@ -1,5 +1,24 @@
 # Changelog
 
+## v0.6.0 — Babel
+
+- **Breaking:** a container start never resets, cleans or clones again into a workspace that has content. A caller authorizes one initial clone into an empty workspace, and the Git reset mode is gone. Rebuild the agent and project images: images of earlier releases do not start ([#618](https://github.com/terok-ai/terok-executor/pull/618)).
+- **Breaking:** new images install OpenCode 2, which has its own folders for settings, history and state. Nothing is copied from the folders of OpenCode 1. The build reports the agents whose folders have a version ([#615](https://github.com/terok-ai/terok-executor/pull/615), [#624](https://github.com/terok-ai/terok-executor/pull/624)).
+- **Breaking:** the roster key `capabilities.add_dir` and `Agent.supports_add_dir` are gone. Remove the key from your own agent definitions. Claude gets its access to `/` through managed settings, so it no longer asks at each start, and only in unrestricted tasks ([#610](https://github.com/terok-ai/terok-executor/pull/610)).
+- **Breaking:** the deprecated `--gpu` flag and `gpu=` argument are gone. Use `--gpus all`, or name the vendors ([#628](https://github.com/terok-ai/terok-executor/pull/628)).
+- **Breaking:** terok-sandbox 0.8, with its rules for vault tokens over TCP and for ports, private ranges and DNS servers ([#622](https://github.com/terok-ai/terok-executor/pull/622)).
+- A caller can give each project its own agent folders and keep one stored login. The login file that Claude and Codex read holds a token of the task, not a shared marker ([#622](https://github.com/terok-ai/terok-executor/pull/622)).
+- The firewall opens the hosts of a provider whose login is exposed to the task. `vault clean --mounts DIR` cleans the folders under `DIR` ([#622](https://github.com/terok-ai/terok-executor/pull/622)).
+- Vibe reads its account and plan through the vault, so it no longer raises a firewall prompt for `console.mistral.ai` ([#627](https://github.com/terok-ai/terok-executor/pull/627)).
+- The bundled instructions tell an agent to put standalone files in the shared directory, when the task has one ([#619](https://github.com/terok-ai/terok-executor/pull/619)).
+- The ACP proxy uses `agent-client-protocol` 1.1 and forwards `session/delete` and `logout` ([#608](https://github.com/terok-ai/terok-executor/pull/608)). With 1.2 it forwards the quota messages too ([#629](https://github.com/terok-ai/terok-executor/pull/629)).
+- New images install yq 4.55.1 and SonarScanner 8.5.0 ([#629](https://github.com/terok-ai/terok-executor/pull/629)).
+- A launch can set the size of `/dev/shm` ([#617](https://github.com/terok-ai/terok-executor/pull/617)).
+- Fix: with a provider that has no stored credential, every task start after the first one failed with a `PermissionError` ([#614](https://github.com/terok-ai/terok-executor/pull/614)).
+- The security guide says that a task can use the keys and logins that the vault serves to it, on its own upstream too ([#612](https://github.com/terok-ai/terok-executor/pull/612)).
+
+**Full Changelog**: https://github.com/terok-ai/terok-executor/compare/v0.5.1...v0.6.0
+
 ## v0.5.1 — A Man Alone
 
 - **Breaking:** the auth mode `oauth` is now `login`. The mode runs the vendor's own login
