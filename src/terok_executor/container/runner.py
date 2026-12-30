@@ -21,7 +21,6 @@ import posixpath
 import shlex
 import sys
 import uuid
-import warnings
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import IO, TYPE_CHECKING, cast
@@ -46,26 +45,6 @@ from terok_executor.task_files import (
 )
 
 from .build import BuildError, ImageBuilder
-
-
-def _fold_deprecated_gpu(
-    gpu: bool | None, gpus: bool | str | Sequence[str] | None
-) -> bool | str | Sequence[str] | None:
-    """Fold the deprecated ``gpu`` bool into the ``gpus`` selector.
-
-    ``gpu=`` predates the vendor selector; it keeps working with a
-    ``DeprecationWarning``.  Deprecated since 0.4.0; will be removed
-    in terok-executor 0.6.0.  An explicit ``gpus`` value wins.
-    """
-    if gpu is None:
-        return gpus
-    warnings.warn(
-        'gpu= is deprecated, to be removed in terok-executor 0.6.0; use gpus="all" / vendor names instead',
-        DeprecationWarning,
-        stacklevel=3,
-    )
-    return gpus if gpus is not None else gpu
-
 
 if TYPE_CHECKING:
     import subprocess
@@ -204,7 +183,6 @@ class AgentRunner:
         follow: bool = False,
         unrestricted: bool = True,
         gpus: bool | str | Sequence[str] | None = None,
-        gpu: bool | None = None,
         memory: str | None = None,
         cpus: str | None = None,
         caps: Sequence[str] | None = None,
@@ -255,7 +233,7 @@ class AgentRunner:
             follow=follow,
             mode="headless",
             unrestricted=unrestricted,
-            gpus=_fold_deprecated_gpu(gpu, gpus),
+            gpus=gpus,
             memory=memory,
             cpus=cpus,
             caps=caps,
@@ -284,7 +262,6 @@ class AgentRunner:
         name: str | None = None,
         unrestricted: bool = True,
         gpus: bool | str | Sequence[str] | None = None,
-        gpu: bool | None = None,
         memory: str | None = None,
         cpus: str | None = None,
         caps: Sequence[str] | None = None,
@@ -317,7 +294,7 @@ class AgentRunner:
             name=name,
             mode="interactive",
             unrestricted=unrestricted,
-            gpus=_fold_deprecated_gpu(gpu, gpus),
+            gpus=gpus,
             memory=memory,
             cpus=cpus,
             caps=caps,
@@ -347,7 +324,6 @@ class AgentRunner:
         public_url: str | None = None,
         unrestricted: bool = True,
         gpus: bool | str | Sequence[str] | None = None,
-        gpu: bool | None = None,
         memory: str | None = None,
         cpus: str | None = None,
         caps: Sequence[str] | None = None,
@@ -382,7 +358,7 @@ class AgentRunner:
             port=port,
             public_url=public_url,
             unrestricted=unrestricted,
-            gpus=_fold_deprecated_gpu(gpu, gpus),
+            gpus=gpus,
             memory=memory,
             cpus=cpus,
             caps=caps,
@@ -461,7 +437,6 @@ class AgentRunner:
         broker_context: BrokerContext,
         gpus: bool | str | Sequence[str] | None = None,
         wayland: WaylandMode = WaylandMode.NONE,
-        gpu: bool | None = None,
         memory: str | None = None,
         shm_size: str | None = None,
         cpus: str | None = None,
@@ -512,9 +487,6 @@ class AgentRunner:
                 (every vendor detected on the host), ``"nvidia"``,
                 ``"amd"``, ``"intel"``, a comma-separated string, or a
                 list of vendors; ``None``/``False`` disables.
-            gpu: Deprecated bool alias for *gpus* (pre-vendor API).
-                Emits a ``DeprecationWarning``; an explicit *gpus*
-                wins.  Will be removed in terok-executor 0.6.0.
             memory: Podman ``--memory`` value (``"4g"`` etc.); ``None`` = unlimited.
             shm_size: Size of ``/dev/shm`` (e.g. ``"512m"``); ``None`` keeps Podman's default.
             cpus: Podman ``--cpus`` value (``"2.0"`` etc.); ``None`` = unlimited.
@@ -610,7 +582,7 @@ class AgentRunner:
         )
 
         try:
-            spec_gpus = normalize_gpus(_fold_deprecated_gpu(gpu, gpus))
+            spec_gpus = normalize_gpus(gpus)
         except ValueError as exc:
             raise BuildError(str(exc)) from exc
 
