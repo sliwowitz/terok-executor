@@ -144,6 +144,9 @@ from .model_options import (
 )
 
 if TYPE_CHECKING:
+    # SDK 1.2 types, for annotations only: the proxy still runs on 1.1.
+    from acp.schema import QuotaPool, QuotaStatusResponse, SessionUpdateTokenUsage
+
     from .roster import ACPRoster
 
 _logger = logging.getLogger(__name__)
@@ -170,7 +173,7 @@ PROXY_AGENT_NAME = "terok-acp"
 PROXY_AGENT_TITLE = "Terok ACP host-proxy"
 PROXY_AGENT_VERSION = "1"
 
-SessionUpdatePayload = (
+type SessionUpdatePayload = (
     UserMessageChunk
     | AgentMessageChunk
     | AgentThoughtChunk
@@ -189,6 +192,7 @@ SessionUpdatePayload = (
     | SessionUpdateCompactionSummaryChunk
     | SessionUpdatePromptSuggestionsUpdate
     | SessionUpdateCursorUpdate
+    | SessionUpdateTokenUsage
     | SessionUpdateSubagentUpdate
     | SessionUpdateSessionMessage
     | SessionUpdateSessionMessageChunk
@@ -536,6 +540,11 @@ class ACPProxy:
         backend, _ = self._require_bound()
         return await backend.auth_status()
 
+    async def quota_status(self, **_kw: Any) -> QuotaStatusResponse:
+        """Forward to bound backend."""
+        backend, _ = self._require_bound()
+        return await backend.quota_status()
+
     async def logout(self, **_kw: Any) -> LogoutResponse:
         """Forward to bound backend."""
         backend, _ = self._require_bound()
@@ -744,6 +753,10 @@ class ACPProxy:
     ) -> None:
         """Forward a change of the backend's sign-in state to the connected client."""
         await self._require_client().auth_status_update(state=state, accounts=accounts)
+
+    async def quota_status_update(self, pools: list[QuotaPool], **_kw: Any) -> None:
+        """Forward a change of the backend's quota to the connected client."""
+        await self._require_client().quota_status_update(pools=pools)
 
     # ── Bind ──────────────────────────────────────────────────────────
 
