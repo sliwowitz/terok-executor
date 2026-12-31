@@ -21,6 +21,7 @@ Both verbs operate on host-side files only.
 
 from __future__ import annotations
 
+import stat
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -144,12 +145,9 @@ def scan_leaked_credentials(
     Symlinks are rejected to prevent a container from tricking the scan into
     reading arbitrary host files via a crafted symlink in the shared mount.
     """
-    import stat
-
     from terok_executor.roster import AgentRoster
 
     roster = roster or AgentRoster.shared()
-    base_resolved = mounts_base.resolve(strict=False)
     leaked: list[tuple[str, Path]] = []
     # Iterate the shared mounts directly: each MountDef already pairs the
     # agent's auth dir with the credential file its binding declares, so we
@@ -162,15 +160,7 @@ def scan_leaked_credentials(
             continue
         try:
             path = mounts_base / mount.host_dir / mount.credential_file
-            # lstat: do not follow symlinks — reject them outright
-            st = path.lstat()
-            if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
-                continue
-            # Ensure resolved path stays within the mounts base
-            if base_resolved not in path.resolve(strict=True).parents:
-                continue
-            is_benign = _BENIGN_CREDENTIAL_CHECKS.get(mount.provider)
-            if st.st_size > 0 and not (is_benign and is_benign(path)):
+            if _holds_real_secret(path, mounts_base, mount.provider):
                 leaked.append((mount.provider, path))
         except FileNotFoundError:
             # No credential file at all — the agent was never authenticated
@@ -187,6 +177,19 @@ def scan_leaked_credentials(
             )
             continue
     return leaked
+
+
+def _holds_real_secret(path: Path, mounts_base: Path, provider: str) -> bool:
+    """Tell whether *path* is a non-empty regular file in *mounts_base* that is not benign."""
+    # lstat: do not follow symlinks — reject them outright
+    st = path.lstat()
+    if not stat.S_ISREG(st.st_mode):
+        return False
+    # Ensure resolved path stays within the mounts base
+    if mounts_base.resolve(strict=False) not in path.resolve(strict=True).parents:
+        return False
+    is_benign = _BENIGN_CREDENTIAL_CHECKS.get(provider)
+    return st.st_size > 0 and not (is_benign and is_benign(path))
 
 
 def _handle_routes(*, cfg: SandboxConfig | None = None) -> None:

@@ -312,6 +312,27 @@ def _make_gate_bridge_check() -> DoctorCheck:
 # ---------------------------------------------------------------------------
 
 
+def _credential_file_eval(pname: str, cpath: str) -> Callable[[int, str, str], CheckVerdict]:
+    """Bind the evaluator for one provider's credential file."""
+
+    def _eval(rc: int, stdout: str, stderr: str) -> CheckVerdict:
+        """Check if file contains phantom tokens or real secrets."""
+        if rc != 0:
+            if re.search(r"no such file", stderr, re.IGNORECASE):
+                return CheckVerdict("ok", f"{pname}: no credential file (clean)")
+            return CheckVerdict(
+                "warn", f"{pname}: cannot read {cpath} — {stderr.strip() or 'unknown error'}"
+            )
+        content = stdout.strip()
+        if not content:
+            return CheckVerdict("ok", f"{pname}: credential file empty")
+        if any(prefix in content for prefix in _REAL_KEY_PREFIXES):
+            return CheckVerdict("error", f"{pname}: real API key detected in {cpath}", fixable=True)
+        return CheckVerdict("ok", f"{pname}: credential file looks clean")
+
+    return _eval
+
+
 def _make_credential_file_checks(roster: AgentRoster) -> list[DoctorCheck]:
     """Check known credential files in shared mounts for leaked real secrets."""
     checks: list[DoctorCheck] = []
@@ -323,41 +344,12 @@ def _make_credential_file_checks(roster: AgentRoster) -> list[DoctorCheck]:
             continue
 
         container_path = f"{auth.container_mount}/{route.credential_file}"
-        provider_name = name
-
-        def _make_eval(pname: str, cpath: str) -> Callable[[int, str, str], CheckVerdict]:
-            """Create an evaluate closure for a specific provider."""
-
-            def _eval(rc: int, stdout: str, stderr: str) -> CheckVerdict:
-                """Check if file contains phantom tokens or real secrets."""
-                if rc != 0:
-                    if re.search(r"no such file", stderr, re.IGNORECASE):
-                        return CheckVerdict("ok", f"{pname}: no credential file (clean)")
-                    return CheckVerdict(
-                        "warn",
-                        f"{pname}: cannot read {cpath} — {stderr.strip() or 'unknown error'}",
-                    )
-                content = stdout.strip()
-                if not content:
-                    return CheckVerdict("ok", f"{pname}: credential file empty")
-                # Check for real API key patterns in content
-                for prefix in _REAL_KEY_PREFIXES:
-                    if prefix in content:
-                        return CheckVerdict(
-                            "error",
-                            f"{pname}: real API key detected in {cpath}",
-                            fixable=True,
-                        )
-                return CheckVerdict("ok", f"{pname}: credential file looks clean")
-
-            return _eval
-
         checks.append(
             DoctorCheck(
                 category="mount",
                 label=f"Credential file ({name})",
                 probe_cmd=["cat", container_path],
-                evaluate=_make_eval(provider_name, container_path),
+                evaluate=_credential_file_eval(name, container_path),
                 fix_cmd=["rm", "-f", container_path],
                 fix_description=f"Remove leaked credential file {container_path}.",
             )
@@ -368,6 +360,25 @@ def _make_credential_file_checks(roster: AgentRoster) -> list[DoctorCheck]:
 # ---------------------------------------------------------------------------
 # Phantom token integrity
 # ---------------------------------------------------------------------------
+
+
+def _phantom_token_eval(env_var: str, pname: str) -> Callable[[int, str, str], CheckVerdict]:
+    """Bind the evaluator for one env var."""
+
+    def _eval(rc: int, stdout: str, stderr: str) -> CheckVerdict:
+        """Check if env var looks like a phantom token."""
+        val = stdout.strip()
+        if rc != 0 or not val:
+            hint = "not set" if rc != 0 else "empty"
+            return CheckVerdict("warn", f"{env_var}: {hint}")
+        if _PHANTOM_TOKEN_RE.match(val):
+            return CheckVerdict("ok", f"{env_var}: phantom token ({pname})")
+        if val.startswith(tuple(_REAL_KEY_PREFIXES)):
+            return CheckVerdict("error", f"{env_var}: real API key detected — restart task")
+        # Unknown format — not a recognised phantom token
+        return CheckVerdict("warn", f"{env_var}: unrecognised token format ({pname})")
+
+    return _eval
 
 
 def _make_phantom_token_checks(roster: AgentRoster) -> list[DoctorCheck]:
@@ -383,34 +394,12 @@ def _make_phantom_token_checks(roster: AgentRoster) -> list[DoctorCheck]:
                 continue
             seen_vars.add(var)
 
-            def _make_eval(env_var: str, pname: str) -> Callable[[int, str, str], CheckVerdict]:
-                """Create evaluate closure for a specific env var."""
-
-                def _eval(rc: int, stdout: str, stderr: str) -> CheckVerdict:
-                    """Check if env var looks like a phantom token."""
-                    val = stdout.strip()
-                    if rc != 0 or not val:
-                        hint = "not set" if rc != 0 else "empty"
-                        return CheckVerdict("warn", f"{env_var}: {hint}")
-                    if _PHANTOM_TOKEN_RE.match(val):
-                        return CheckVerdict("ok", f"{env_var}: phantom token ({pname})")
-                    for prefix in _REAL_KEY_PREFIXES:
-                        if val.startswith(prefix):
-                            return CheckVerdict(
-                                "error",
-                                f"{env_var}: real API key detected — restart task",
-                            )
-                    # Unknown format — not a recognised phantom token
-                    return CheckVerdict("warn", f"{env_var}: unrecognised token format ({pname})")
-
-                return _eval
-
             checks.append(
                 DoctorCheck(
                     category="env",
                     label=f"Phantom token ({var})",
                     probe_cmd=["printenv", var],
-                    evaluate=_make_eval(var, name),
+                    evaluate=_phantom_token_eval(var, name),
                 )
             )
     return checks

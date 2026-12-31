@@ -96,30 +96,10 @@ def prepare_agent_config_dir(spec: AgentConfigSpec) -> Path:
     instructions_text = spec.instructions or _DEFAULT_INSTRUCTIONS
     write_untrusted_text(inputs_dir / "instructions.md", instructions_text)
 
-    # Inject instructions path into opencode.json configs on the host so
-    # all OpenCode-based providers discover them natively (works for both
-    # interactive and headless modes).
     mounts_base = spec.mounts_base
     if mounts_base is None:
         raise ValueError("mounts_base is required in AgentConfigSpec")
-    host_dir = roster.mount_host_dir
-    generation = roster.storage_generations.get("opencode")
-    if generation is not None:
-        config = mounts_base / host_dir("_opencode-config")
-        _inject_opencode_instructions(config / "opencode.json")
-        if generation:
-            # OpenCode 2's shared daemon cannot serve clients in other containers.
-            service = config / "service.json"
-            settings = _read_config(service)
-            if settings.get("disabled") is not True:
-                settings["disabled"] = True
-                write_untrusted_text(service, json.dumps(settings) + "\n")
-    if generation == 0:
-        # Only legacy OpenCode uses a shared config for each provider.
-        for name in OPENCODE_PROVIDERS:
-            _inject_opencode_instructions(
-                mounts_base / host_dir(f"_{name}-config") / "opencode" / "opencode.json"
-            )
+    _configure_opencode(mounts_base, roster)
 
     # Write shell wrapper functions for ALL providers so interactive CLI users
     # can invoke any agent (each provider gets its own shell function).
@@ -130,7 +110,7 @@ def prepare_agent_config_dir(spec: AgentConfigSpec) -> Path:
 
     # Write SessionStart hook — only for providers that support it (Claude)
     if resolved.supports_session_hook:
-        shared_claude_dir = mounts_base / host_dir("_claude-config")
+        shared_claude_dir = mounts_base / roster.mount_host_dir("_claude-config")
         _write_session_hook(shared_claude_dir / "settings.json")
 
     # Prompt (headless only)
@@ -143,6 +123,33 @@ def prepare_agent_config_dir(spec: AgentConfigSpec) -> Path:
 # ---------------------------------------------------------------------------
 # Private helpers (in call order)
 # ---------------------------------------------------------------------------
+
+
+def _configure_opencode(mounts_base: Path, roster: AgentRoster) -> None:
+    """Point every OpenCode config of this image at the task's instructions file.
+
+    Written on the host, so all OpenCode-based providers discover the
+    instructions natively (works for both interactive and headless modes).
+    """
+    generation = roster.storage_generations.get("opencode")
+    if generation is None:
+        return
+    host_dir = roster.mount_host_dir
+    config = mounts_base / host_dir("_opencode-config")
+    _inject_opencode_instructions(config / "opencode.json")
+    if generation:
+        # OpenCode 2's shared daemon cannot serve clients in other containers.
+        service = config / "service.json"
+        settings = _read_config(service)
+        if settings.get("disabled") is not True:
+            settings["disabled"] = True
+            write_untrusted_text(service, json.dumps(settings) + "\n")
+        return
+    # Only legacy OpenCode uses a shared config for each provider.
+    for name in OPENCODE_PROVIDERS:
+        _inject_opencode_instructions(
+            mounts_base / host_dir(f"_{name}-config") / "opencode" / "opencode.json"
+        )
 
 
 def _inject_opencode_instructions(config_path: Path) -> None:

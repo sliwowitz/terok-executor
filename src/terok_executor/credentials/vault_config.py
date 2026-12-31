@@ -26,6 +26,8 @@ from __future__ import annotations
 import json
 import logging
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -159,17 +161,7 @@ def write_vault_config(name: str, credential_set: str = "default") -> None:
     # deeper refactor.
     location = resolve_vault_location(SandboxConfig().token_broker_port)
 
-    shared_dir = mounts_dir() / auth_info.host_dir_name
-    with open_untrusted_directory(shared_dir, create=True):
-        # Acquisition creates and validates the shared root before selecting a config file.
-        pass
-    config_path = _safe_config_path(shared_dir, patch["file"])
-
-    if "yaml_set" in patch:
-        _apply_yaml_patch(config_path, patch, location)
-    elif "toml_set" in patch:
-        _apply_toml_patch(config_path, patch, location)
-
+    config_path, _records = _write_patch(mounts_dir() / auth_info.host_dir_name, patch, location)
     print(f"Vault config written to {config_path}")
 
 
@@ -218,26 +210,19 @@ def apply_shared_config_patches(
         if patch:
             all_patches[name] = (auth_info.host_dir_name, patch)
 
-    disabled = {
-        name: spec
-        for name, spec in all_patches.items()
-        if disabled_providers and name in disabled_providers
-    }
+    disabled = disabled_providers or frozenset()
     patched = {
         name: spec
         for name, spec in all_patches.items()
-        if (providers is None or name in providers)
-        and not (disabled_providers and name in disabled_providers)
+        if (providers is None or name in providers) and name not in disabled
     }
 
-    for name, (host_dir, _patch) in disabled.items():
-        try:
+    for name, (host_dir, _patch) in all_patches.items():
+        if name not in disabled:
+            continue
+        with _failure_as_patch_error(f"Failed to remove vault config patch for {name}"):
             _remove_managed_patch_values(mounts_base / host_dir, name)
             _logger.debug("Removed managed config patch for disabled agent %s", name)
-        except ConfigPatchError:
-            raise
-        except Exception as exc:
-            raise ConfigPatchError(f"Failed to remove vault config patch for {name}") from exc
 
     if not patched:
         return
@@ -249,31 +234,16 @@ def apply_shared_config_patches(
     location = resolve_vault_location(SandboxConfig().token_broker_port)
 
     for name, (host_dir, patch) in patched.items():
-        try:
+        with _failure_as_patch_error(
+            f"Failed to apply vault config patch for {name} (file={patch.get('file')!r})"
+        ):
             cred_key = roster.auth_providers[name].credential_provider or name
-            route = roster.vault_routes.get(cred_key)
-            if route is not None:
-                patch = _resolve_patch(patch, route, cred_key, credential_set)
+            route = roster.vault_routes[cred_key]
+            patch = _resolve_patch(patch, route, cred_key, credential_set)
             shared_dir = mounts_base / host_dir
-            with open_untrusted_directory(shared_dir, create=True):
-                # Acquisition validates the shared root before any patch-specific operation.
-                pass
-            config_path = _safe_config_path(shared_dir, patch["file"])
-
-            if "yaml_set" in patch:
-                records = _apply_yaml_patch(config_path, patch, location)
-            elif "toml_set" in patch:
-                records = _apply_toml_patch(config_path, patch, location)
-            else:
-                records = []
+            config_path, records = _write_patch(shared_dir, patch, location)
             _record_managed_patch_values(shared_dir, name, patch["file"], records)
             _logger.debug("Applied config patch for %s → %s", name, config_path)
-        except ConfigPatchError:
-            raise
-        except Exception as exc:
-            raise ConfigPatchError(
-                f"Failed to apply vault config patch for {name} (file={patch.get('file')!r})"
-            ) from exc
 
 
 def resolve_vault_location(token_broker_port: int | None = None) -> VaultLocation:
@@ -306,6 +276,33 @@ def resolve_vault_location(token_broker_port: int | None = None) -> VaultLocatio
 
 
 # ── Private helpers ──────────────────────────────────────────────────────
+
+
+@contextmanager
+def _failure_as_patch_error(message: str) -> Iterator[None]:
+    """Turn any failure of the block into a ``ConfigPatchError`` with *message*."""
+    try:
+        yield
+    except ConfigPatchError:
+        raise
+    except Exception as exc:
+        raise ConfigPatchError(message) from exc
+
+
+def _write_patch(shared_dir: Path, patch: dict, location: VaultLocation) -> tuple[Path, list[dict]]:
+    """Write *patch* into its file under *shared_dir*.
+
+    Returns the file's path and the records of the values written.
+    """
+    with open_untrusted_directory(shared_dir, create=True):
+        # Acquisition creates and validates the shared root before selecting a config file.
+        pass
+    config_path = _safe_config_path(shared_dir, patch["file"])
+    if "yaml_set" in patch:
+        return config_path, _apply_yaml_patch(config_path, patch, location)
+    if "toml_set" in patch:
+        return config_path, _apply_toml_patch(config_path, patch, location)
+    return config_path, []
 
 
 def _safe_config_path(shared_dir: Path, filename: str) -> Path:
@@ -595,43 +592,56 @@ def _remove_toml_records(config_path: Path, records: list[dict]) -> bool:
     for record in records:
         kind = record.get("kind")
         if kind == "toml_top":
-            for key, value in dict(record.get("values", {})).items():
-                if existing.get(key) == value:
-                    existing.pop(key, None)
-                    changed = True
+            changed |= _drop_unchanged(existing, record)
         elif kind == "toml_table":
-            table_key = record.get("table")
-            match = dict(record.get("match", {}))
-            values = dict(record.get("values", {}))
-            entries = existing.get(table_key)
-            if not isinstance(table_key, str) or not isinstance(entries, list):
-                continue
-            target = next(
-                (
-                    entry
-                    for entry in entries
-                    if isinstance(entry, dict)
-                    and all(entry.get(key) == value for key, value in match.items())
-                ),
-                None,
-            )
-            if target is None:
-                continue
-            for key, value in values.items():
-                if target.get(key) == value:
-                    target.pop(key, None)
-                    changed = True
-            if record.get("created") and target == match:
-                entries.remove(target)
-                changed = True
-            if not entries:
-                existing.pop(table_key, None)
+            changed |= _remove_toml_table_record(existing, record)
 
     if changed:
         import tomli_w
 
         _write_nofollow(config_path, tomli_w.dumps(existing).encode("utf-8"))
     return True
+
+
+def _remove_toml_table_record(existing: dict, record: dict) -> bool:
+    """Remove one record's values from its table entry; return whether *existing* changed.
+
+    An entry that terok created goes too once only its match keys are left,
+    and so does the table that held it as the last entry.
+    """
+    table_key = record.get("table")
+    match = dict(record.get("match", {}))
+    entries = existing.get(table_key)
+    if not isinstance(table_key, str) or not isinstance(entries, list):
+        return False
+    target = next(
+        (
+            entry
+            for entry in entries
+            if isinstance(entry, dict)
+            and all(entry.get(key) == value for key, value in match.items())
+        ),
+        None,
+    )
+    if target is None:
+        return False
+    changed = _drop_unchanged(target, record)
+    if record.get("created") and target == match:
+        entries.remove(target)
+        changed = True
+    if not entries:
+        existing.pop(table_key, None)
+    return changed
+
+
+def _drop_unchanged(table: dict, record: dict) -> bool:
+    """Drop the record's values that *table* still holds; return whether it held any."""
+    owned = [
+        key for key, value in dict(record.get("values", {})).items() if table.get(key) == value
+    ]
+    for key in owned:
+        table.pop(key, None)
+    return bool(owned)
 
 
 def _remove_yaml_records(config_path: Path, records: list[dict]) -> bool:
@@ -646,12 +656,8 @@ def _remove_yaml_records(config_path: Path, records: list[dict]) -> bool:
     changed = False
 
     for record in records:
-        if record.get("kind") != "yaml_top":
-            continue
-        for key, value in dict(record.get("values", {})).items():
-            if existing.get(key) == value:
-                existing.pop(key, None)
-                changed = True
+        if record.get("kind") == "yaml_top":
+            changed |= _drop_unchanged(existing, record)
 
     if changed:
         yaml = YAML()
