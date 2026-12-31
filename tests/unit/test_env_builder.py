@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import os
 import re
 import stat
 from pathlib import Path
@@ -1879,12 +1880,13 @@ class TestSharedConfigMountsUnit:
         host_cred.parent.mkdir(parents=True)
         host_cred.write_bytes(b"")
         host_cred.chmod(0o644)
-        foreign = host_cred.stat().st_ino
         monkeypatch.setattr("os.getuid", lambda: host_cred.stat().st_uid + 1)
 
-        _shared_config_mounts(roster, tmp_path, inputs_dir=tmp_path / "agent-inputs")
+        # Held open, so the filesystem cannot give the freed inode to the new file.
+        with host_cred.open("rb") as foreign:
+            _shared_config_mounts(roster, tmp_path, inputs_dir=tmp_path / "agent-inputs")
+            assert not os.path.samestat(os.fstat(foreign.fileno()), host_cred.stat())
 
-        assert host_cred.stat().st_ino != foreign
         assert stat.S_IMODE(host_cred.stat().st_mode) == 0o600
 
     def test_foreign_credential_with_content_is_refused(self, roster, tmp_path, monkeypatch):
