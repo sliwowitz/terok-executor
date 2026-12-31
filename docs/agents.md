@@ -358,7 +358,8 @@ An agent on an exposed login is the exception. Its login is a file in the
 agent's own folder. Every task mounts that folder writable, and the firewall
 leaves the provider's hosts open to these tasks. The launch names such agents
 in `TEROK_EXPOSED_LOGINS`, and their wrappers start them without a credential
-in the snapshot. The agent asks for a login itself when the folder holds none.
+in the snapshot. `hilfe` lists them as usable for the same reason. The agent
+asks for a login itself when the folder holds none.
 A login made on the host, in another task or in this task serves every task
 that mounts the folder at once. A selected provider still needs a credential of
 its own in the task.

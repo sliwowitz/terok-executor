@@ -534,10 +534,30 @@ class TestUnreadableVendorFile:
         assert f"cannot read {hosts}" in err
         assert _SECRET not in err
 
+    def test_a_finding_is_reported_once(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """A launch reads one login file several times, and says what it found once."""
+        login = tmp_path / ".credentials.json"
+        login.write_text("not json")
+        for _ in range(3):
+            assert load_vendor_json(RawClaudeCredentialsFile, login) is None
+        assert capsys.readouterr().err.count(f"cannot read {login}") == 1
+
     def test_a_missing_file_stays_silent(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
         """An agent that never logged in here is the ordinary case, not a finding."""
+        with pytest.raises(ValueError, match="No Claude credentials"):
+            extract_claude_oauth(tmp_path)
+        assert capsys.readouterr().err == ""
+
+    @pytest.mark.parametrize("content", ["", "\n"], ids=["empty", "blank"])
+    def test_an_empty_file_stays_silent(
+        self, content: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """A launch leaves an empty file as a mount target, and that is no damage."""
+        (tmp_path / ".credentials.json").write_text(content)
         with pytest.raises(ValueError, match="No Claude credentials"):
             extract_claude_oauth(tmp_path)
         assert capsys.readouterr().err == ""

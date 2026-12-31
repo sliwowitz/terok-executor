@@ -14,20 +14,21 @@ Writes ``/home/dev/.terok/agents.json`` with two views of the container's
     authenticated provider, flagged ``ready`` when the provider serves the
     agent's wire protocol.  Consumed by the ``providers`` command.
   * ``agents`` — one rollup per installed agent: its banner ``label``, whether
-    it is ``usable`` at all (has *some* authenticated provider it can talk to),
-    and a short ``reason`` when it is not.  Consumed by the ``hilfe`` banner,
-    which dims unusable agents.
+    it is ``usable`` at all (has *some* authenticated provider it can talk to,
+    or runs on a login of its own), and a short ``reason`` when it is not.
+    Consumed by the ``hilfe`` banner, which dims unusable agents.
   * ``protocols`` — one row per wire protocol in play: its candidate providers
     and which are authenticated.  Consumed by the ``hilfe`` providers section so
     a dimmed ``needs an openai-chat provider`` maps to a list to act on.
 
-The views are derived from three in-container sources:
+The views are derived from four in-container sources:
 
   * installed agents       — ``TEROK_INSTALLED_AGENTS`` in
     ``/etc/terok/installed.env``
   * authenticated providers — a ``TEROK_PROVIDER_<NAME>_TOKEN`` per provider
   * served protocols        — a ``TEROK_PROVIDER_<NAME>_BASE_<PROTOCOL>`` per
     protocol the provider actually serves
+  * agents on their own login — ``TEROK_EXPOSED_LOGINS``, comma-separated
 
 plus agent facts in ``agent-protocols.json``. These facts contain the protocol
 and label. The ``provider-protocols.json`` file supplies unauthenticated
@@ -88,6 +89,9 @@ _TOKEN_SUFFIX = "_TOKEN"  # nosec B105 - env-var name fragment, not a secret
 _BASE_MARKER = "_BASE_"
 """Separator between the provider name and protocol in a base-URL variable."""
 
+EXPOSED_LOGINS_ENV = "TEROK_EXPOSED_LOGINS"
+"""Env var naming the agents that keep a login in their own folder, comma-separated."""
+
 
 # ── Entry point ──
 
@@ -141,7 +145,8 @@ def build_manifest(
       fact worth recording.
     - ``agents``: one rollup per installed agent — ``label``, whether it is
       ``usable`` at all, and a ``reason`` when not.  This is what lets ``hilfe``
-      dim an agent the container can't actually run.
+      dim an agent the container can't actually run.  An agent on a login of
+      its own is usable without a provider, and has no pair for one.
     - ``protocols``: one row per wire protocol in play — its candidate providers
       and which of them are authenticated.  This is what lets ``hilfe`` turn a
       dimmed agent's ``needs an openai-chat provider`` into an actionable list.
@@ -154,14 +159,15 @@ def build_manifest(
             roster (the providers a user *could* authenticate, beyond the ones
             the environment already carries). Live served protocols add custom
             providers that were created after the image was built.
-        env: The container environment, scanned for authenticated providers
-            and the protocols each one serves.
+        env: The container environment, scanned for authenticated providers,
+            the protocols each one serves, and the agents on their own login.
 
     Returns:
         ``{"version", "pairs", "agents", "protocols"}`` — see above per view.
     """
     authenticated = _authenticated_providers(env)
     served = _served_protocols(env)
+    own_logins = _own_logins(env)
 
     pairs: list[dict[str, object]] = []
     agents: list[dict[str, object]] = []
@@ -179,7 +185,7 @@ def build_manifest(
                     {"agent": name, "provider": prov, "protocol": protocol, "ready": ready}
                 )
 
-        usable, reason = _assess(protocol, authenticated, served)
+        usable, reason = _assess(protocol, authenticated, served, own_login=name in own_logins)
         agents.append({"name": name, "label": label, "usable": usable, "reason": reason})
 
     candidates_by_protocol = {
@@ -205,19 +211,23 @@ def _assess(
     protocol: str | None,
     authenticated: set[str],
     served: dict[str, set[str]],
+    *,
+    own_login: bool,
 ) -> tuple[bool, str]:
     """Return ``(usable, reason)`` for one agent given the live provider state.
 
     A protocol-speaking agent is usable when *some* authenticated provider's
     ``serves`` covers its wire protocol — any compatible provider, not a single
     default.  An agent with no fixed protocol (a frontend like ``toad``) has
-    nothing to assess, so it is always shown bright.
+    nothing to assess, so it is always shown bright.  So is an agent with a
+    login of its own (*own_login*): it keeps the login in its folder and asks
+    for one itself, and its wrapper starts it without a provider.
 
     The ``reason`` (only meaningful when not usable) names the protocol no
     authenticated provider speaks — ``needs an openai-chat provider`` — and the
     providers section lists which providers would satisfy it.
     """
-    if not protocol:
+    if not protocol or own_login:
         return True, ""
     wire = _protocol_token(protocol)
     if any(wire in served.get(p, frozenset()) for p in authenticated):
@@ -285,6 +295,15 @@ def _authenticated_providers(env: Mapping[str, str]) -> set[str]:
             if name and _BASE_MARKER not in key:
                 providers.add(name.lower())
     return providers
+
+
+def _own_logins(env: Mapping[str, str]) -> set[str]:
+    """Return the agents that run on a login kept in their own folder.
+
+    The host names them in ``TEROK_EXPOSED_LOGINS``, whether a folder holds a
+    login yet or not.
+    """
+    return set(filter(None, env.get(EXPOSED_LOGINS_ENV, "").split(",")))
 
 
 def _served_protocols(env: Mapping[str, str]) -> dict[str, set[str]]:

@@ -22,14 +22,15 @@ optional with a default; the extractor checks truthiness rather than
 
 The file-loading helpers in this module ([`load_vendor_json`][terok_executor.credentials.vendor_files.load_vendor_json],
 [`load_vendor_yaml`][terok_executor.credentials.vendor_files.load_vendor_yaml])
-distinguish between "file is absent" (silent fallback), "file is there but
-cannot be read or parsed" (fallback, with a breadcrumb that names the
-reason) and "file present but structure broke our contract" (loud).  See
+distinguish between "file is absent or empty" (silent fallback), "file is
+there but cannot be read or parsed" (fallback, with a breadcrumb that names
+the reason) and "file present but structure broke our contract" (loud).  See
 those docstrings for the exact rules.
 """
 
 from __future__ import annotations
 
+import functools
 import json
 import sys
 from pathlib import Path
@@ -187,11 +188,13 @@ class RawGlabConfigFile(_VendorFile):
 def load_vendor_json[T: BaseModel](model: type[T], path: Path) -> T | None:
     """Read a JSON vendor file from *path* and validate against *model*.
 
-    Returns ``None`` when the file gives no data — it is missing,
+    Returns ``None`` when the file gives no data — it is missing, empty,
     unreadable, or unparseable as JSON.  A missing file is the ordinary
-    case and stays silent.  A file that is there leaves a stderr breadcrumb
-    with the reason, so that the caller's "no credentials found" never
-    hides a refused read or a damaged file.  When the JSON parses but the
+    case and stays silent.  So does an empty one: a launch leaves an empty
+    file in an agent's folder as the place to mount a login over.  Any
+    other file leaves a stderr breadcrumb with the reason, so that the
+    caller's "no credentials found" never hides a refused read or a damaged
+    file.  When the JSON parses but the
     structure doesn't match *model* (wrong root type, missing nested
     field, wrong field type), raises [`ValidationError`][pydantic_core.ValidationError]
     — a ``ValueError`` subclass — so the caller surfaces "your credential
@@ -202,6 +205,8 @@ def load_vendor_json[T: BaseModel](model: type[T], path: Path) -> T | None:
     """
     try:
         text = read_untrusted_text(path, max_bytes=MAX_CREDENTIAL_BYTES)
+        if not text.strip():
+            return None
         data = json.loads(text)
     except UnsafePathError:
         raise
@@ -268,10 +273,19 @@ def _warn_unreadable(path: Path, exc: Exception) -> None:
     A refused read is named by the operating system's reason.  A parser's
     message can quote the text it rejects, which can be a credential, so a
     file that does not parse is named without that message.
+
+    One launch reads a login file several times, so a process reports each
+    finding once.
     """
     refusal = exc.strerror if isinstance(exc, OSError) else None
     reason = refusal or "the content does not parse"
-    print(f"Warning [credentials]: cannot read {path}: {reason}", file=sys.stderr)
+    _warn_once(f"Warning [credentials]: cannot read {path}: {reason}")
+
+
+@functools.cache
+def _warn_once(message: str) -> None:
+    """Print *message* on stderr the first time this process meets it."""
+    print(message, file=sys.stderr)
 
 
 __all__ = [

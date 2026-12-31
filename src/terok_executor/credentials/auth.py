@@ -577,9 +577,11 @@ def login_bearer(roster: AgentRoster, mounts_base: Path, entry: str) -> str | No
     """Return the bearer in *entry*'s login files under *mounts_base*, or ``None``.
 
     This is the single reading of a login that an agent keeps in its own
-    folder.  A folder without a bearer holds no login: the agent never logged
-    in there, it logged out, or the file is terok's own marker for a login
-    that the vault holds.
+    folder.  A folder without a bearer holds no login that terok reads: the
+    agent never logged in there, it logged out, or the file is terok's own
+    marker for a login that the vault holds.  A login of a kind that the
+    extractor does not read gives no bearer either, such as an API key that
+    Codex itself stored in its ``auth.json``.
     """
     from .extractors import extract_credential
 
