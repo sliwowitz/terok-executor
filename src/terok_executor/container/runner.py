@@ -1438,25 +1438,18 @@ def _service_env(
     from terok_executor.integrations.sandbox import CONTAINER_GATE_SOCKET
 
     gate_active = "TEROK_GATE_TOKEN" in env
-    addresses: dict[str, str | int | None]
+    ports = {
+        "TEROK_TOKEN_BROKER_PORT": per_container.token_broker_port,
+        "TEROK_SSH_SIGNER_PORT": per_container.ssh_signer_port,
+        "TEROK_GATE_PORT": per_container.gate_port if gate_active else None,
+    }
     if services_mode == "tcp":
-        addresses = {
-            "TEROK_VAULT_SOCKET": None,
-            "TEROK_SSH_SIGNER_SOCKET": None,
-            "TEROK_GATE_SOCKET": None,
-            "TEROK_TOKEN_BROKER_PORT": per_container.token_broker_port,
-            "TEROK_SSH_SIGNER_PORT": per_container.ssh_signer_port,
-            "TEROK_GATE_PORT": per_container.gate_port if gate_active else None,
-        }
+        stale = {*ports, "TEROK_VAULT_SOCKET", "TEROK_SSH_SIGNER_SOCKET", "TEROK_GATE_SOCKET"}
+        addresses = {name: str(port) for name, port in ports.items() if port is not None}
     else:
-        addresses = {
-            "TEROK_TOKEN_BROKER_PORT": None,
-            "TEROK_SSH_SIGNER_PORT": None,
-            "TEROK_GATE_PORT": None,
-            "TEROK_GATE_SOCKET": CONTAINER_GATE_SOCKET if gate_active else None,
-        }
-    # ``None`` takes a variable out: the other transport, or a service that is off.
-    return {name: str(value) for name, value in {**env, **addresses}.items() if value is not None}
+        stale = {*ports, "TEROK_GATE_SOCKET"}
+        addresses = {"TEROK_GATE_SOCKET": CONTAINER_GATE_SOCKET} if gate_active else {}
+    return {name: value for name, value in env.items() if name not in stale} | addresses
 
 
 def _validate_task_input_mounts(

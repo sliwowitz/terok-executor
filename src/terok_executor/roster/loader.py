@@ -772,9 +772,14 @@ class _RosterAssembly:
         if name not in self.vault_routes:
             self.vault_routes[name] = _harness_provider_route(provider)
         if name not in self.auth_providers:
-            auth = replace(_harness_provider_auth(provider), credential_provider=name)
-            self.auth_providers[name] = auth
-            self._add_mount(_auth_mount(name, auth, credential_file=_PROVIDER_CREDENTIAL_FILE))
+            self.auth_providers[name] = replace(
+                _harness_provider_auth(provider), credential_provider=name
+            )
+            self._add_mount(
+                _auth_mount(
+                    name, self.auth_providers[name], credential_file=_PROVIDER_CREDENTIAL_FILE
+                )
+            )
         if name not in self.all_names:
             self.all_names.append(name)
 
