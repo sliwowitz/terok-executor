@@ -354,6 +354,15 @@ inside the task: the egress firewall reserves the provider's hosts for the
 vault. A login on the host takes effect in a new task. `--help` works without a
 credential.
 
+An agent on an exposed login is the exception. Its login is a file in the
+agent's own folder. Every task mounts that folder writable, and the firewall
+leaves the provider's hosts open to these tasks. The launch names such agents
+in `TEROK_EXPOSED_LOGINS`, and their wrappers start them without a credential
+in the snapshot. The agent asks for a login itself when the folder holds none.
+A login made on the host, in another task or in this task serves every task
+that mounts the folder at once. A selected provider still needs a credential of
+its own in the task.
+
 Claude refuses a selected provider (`--provider`, or the task's
 `TEROK_PROVIDER`) that has no credential in the task. It does not switch to its
 default provider instead, because that would send the session to a provider

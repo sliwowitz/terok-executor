@@ -5,8 +5,11 @@
 
 from __future__ import annotations
 
+import errno
 import json
+import os
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -22,6 +25,10 @@ from terok_executor.credentials.extractors import (
     extract_glab_token,
     extract_json_api_key,
 )
+from terok_executor.credentials.vendor_files import RawClaudeCredentialsFile, load_vendor_json
+
+_SECRET = "sk-must-not-reach-the-terminal"
+"""A credential that a damaged file holds, and that no breadcrumb may quote."""
 
 
 class TestCredentialType:
@@ -478,3 +485,59 @@ class TestVendorFormatDrift:
         (tmp_path / "config.yml").write_text("hosts:\n  gitlab.com:\n    - oops\n")
         with pytest.raises(ValueError, match="gitlab.com"):
             extract_glab_token(tmp_path)
+
+
+class TestUnreadableVendorFile:
+    """A vendor file that is there but gives no data leaves a breadcrumb.
+
+    The extractors report such a file as "no credentials found", the words
+    they use for a file that does not exist.  The breadcrumb tells the two
+    apart: it names the file and the reason, and never the file's content.
+    """
+
+    def test_a_refused_read_names_the_reason(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """A login file that the host user may not read is not "no login"."""
+        login = tmp_path / ".credentials.json"
+        login.write_text(json.dumps({"claudeAiOauth": {"accessToken": _SECRET}}))
+        refusal = PermissionError(errno.EACCES, os.strerror(errno.EACCES))
+        with patch(
+            "terok_executor.credentials.vendor_files.read_untrusted_text", side_effect=refusal
+        ):
+            assert load_vendor_json(RawClaudeCredentialsFile, login) is None
+        err = capsys.readouterr().err
+        assert f"cannot read {login}" in err
+        assert os.strerror(errno.EACCES) in err
+
+    def test_a_damaged_json_file_is_named_without_its_content(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """A parser can quote what it rejects, so the breadcrumb leaves its message out."""
+        login = tmp_path / ".credentials.json"
+        login.write_text('{"claudeAiOauth": {"accessToken": "' + _SECRET)
+        with pytest.raises(ValueError, match="No Claude credentials"):
+            extract_claude_oauth(tmp_path)
+        err = capsys.readouterr().err
+        assert f"cannot read {login}" in err
+        assert _SECRET not in err
+
+    def test_a_damaged_yaml_file_is_named_without_its_content(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """The YAML loader follows the same rule."""
+        hosts = tmp_path / "hosts.yml"
+        hosts.write_text(f"github.com: [unclosed\n  oauth_token: {_SECRET}\n")
+        with pytest.raises(ValueError):
+            extract_gh_token(tmp_path)
+        err = capsys.readouterr().err
+        assert f"cannot read {hosts}" in err
+        assert _SECRET not in err
+
+    def test_a_missing_file_stays_silent(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """An agent that never logged in here is the ordinary case, not a finding."""
+        with pytest.raises(ValueError, match="No Claude credentials"):
+            extract_claude_oauth(tmp_path)
+        assert capsys.readouterr().err == ""

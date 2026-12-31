@@ -95,6 +95,20 @@ the rendered check compares against it, so the two cannot drift apart.  The
 check compares strings, so any other spelling, such as ``true``, leaves
 Claude's entry points as they were."""
 
+EXPOSED_LOGINS_ENV = "TEROK_EXPOSED_LOGINS"
+"""Env var that names the agents whose login is exposed in a task, comma-separated.
+
+An exposed login is the agent's own: the real credential file is in the
+agent's folder, the task mounts that folder writable, and the agent renews the
+login there and asks for a new one itself.  Every task that mounts the folder
+reads the same file, so a login made in one task, or on the host, serves the
+others at once.  The startup snapshot cannot say whether that login exists
+later.  The wrapper of an agent named here therefore starts the agent on its
+default provider without the provider's ``TEROK_PROVIDER_<NAME>_*`` handle.
+A provider selected for the launch still needs its own handle.  The
+environment builder sets the variable; the rendered check reads it by this
+name."""
+
 _TEMPLATE_NAME = "agent-wrappers.sh.j2"
 
 
@@ -127,7 +141,7 @@ def generate_agent_wrapper(agent: Agent) -> str:
 
     Used to inspect one agent's wrapper in isolation; the full file (with
     the ``_terok_record_agent`` / ``_terok_wrapper_help`` / ``_terok_resume_hint`` /
-    ``_terok_trust_workspace_for_vibe`` helpers) is produced by
+    ``_terok_login_exposed`` / ``_terok_trust_workspace_for_vibe`` helpers) is produced by
     [`generate_all_wrappers`][terok_executor.provider.wrappers.generate_all_wrappers].
     Claude's render also carries ``_terok_claude_ready`` and
     ``_terok_claude_routed``, the default-provider pre-flight that belongs to
@@ -331,6 +345,16 @@ def _readiness_guard_context(agent: Agent, routes_provider: bool) -> dict[str, o
     *oauth_unrouted_env* carries and against the value *oauth_unrouted_on*
     carries, so the shell spells neither half of the contract.
 
+    The guard does not apply to an exposed login.  There the agent reads the
+    real credential from its own folder, reaches the provider's hosts directly,
+    and asks for a login itself when the folder holds none.  The startup
+    snapshot is no evidence for a file that every task shares live.  An agent
+    named in
+    [`EXPOSED_LOGINS_ENV`][terok_executor.provider.wrappers.EXPOSED_LOGINS_ENV]
+    therefore starts on its default provider without a handle.  A selected
+    provider still needs its own handle, because a selection routes the launch
+    through that handle.
+
     Truthy only for agents whose wrapper routes a provider (*routes_provider*:
     through a launcher, or Claude's environment routing) and that carry a fixed
     protocol + default provider to check; harnesses (opencode, pi, no default)
@@ -418,11 +442,16 @@ def _seed_prefix(agent: Agent) -> str:
 
 @lru_cache(maxsize=1)
 def _env() -> Environment:
-    """Shared Jinja environment with a shell-quote filter (shell output, not HTML)."""
+    """Shared Jinja environment with a shell-quote filter (shell output, not HTML).
+
+    The helpers that every wrapper shares read one name from it:
+    *exposed_logins_env*, the variable that lists the agents on an exposed login.
+    """
     env = Environment(  # nosec B701 - shell output, not HTML
         loader=BaseLoader(), keep_trailing_newline=True, autoescape=False
     )
     env.filters["shquote"] = shlex.quote
+    env.globals["exposed_logins_env"] = EXPOSED_LOGINS_ENV
     return env
 
 

@@ -36,6 +36,7 @@ from terok_executor.integrations.sandbox import (
     CONTAINER_VAULT_SOCKET,
     BrokerContext,
 )
+from terok_executor.provider.wrappers import EXPOSED_LOGINS_ENV
 from terok_executor.roster import AgentRoster
 from terok_executor.roster.types import Provider, ProviderAuth, ProviderModel, VaultRoute
 from terok_executor.vault_addr import (
@@ -897,9 +898,43 @@ class TestVaultTokenInjection:
         assert not folder.read_only
         assert _find_vol(result.volumes, f"/home/dev/.{agent}/{file}") is None
         assert result.env[f"TEROK_PROVIDER_{provider.upper()}_TOKEN"] == "real"
+        assert result.env[EXPOSED_LOGINS_ENV] == agent
         hosts = roster.providers[provider].relayed_hosts()
         assert hosts <= set(result.egress.provider_allow)
         assert not hosts & set(result.egress.deny_to_vault)
+
+    @pytest.mark.parametrize(
+        ("agent", "provider"),
+        [
+            pytest.param("claude", "anthropic", id="claude"),
+            pytest.param("codex", "openai", id="codex"),
+        ],
+    )
+    def test_an_exposed_agent_is_named_before_it_has_a_login(
+        self, workspace, envs_dir, roster, tmp_path, agent, provider
+    ):
+        """A launch does not need to find the login: the agent makes it in its own folder.
+
+        The task names the agent, so its wrapper starts it, mounts the folder
+        writable, and leaves the provider's hosts open.  No handle stands for a
+        login that is not there.
+        """
+        cfg = _make_vault_db(tmp_path, cred_name="mistral")
+        spec = _spec(workspace, envs_dir, expose_credential_providers=frozenset({agent}))
+        with patch("terok_executor.integrations.sandbox.SandboxConfig", return_value=cfg):
+            result = assemble_container_env(spec, roster, caller_manages_vault=False)
+
+        assert result.env[EXPOSED_LOGINS_ENV] == agent
+        assert not [
+            name for name in result.env if name.startswith(f"TEROK_PROVIDER_{provider.upper()}_")
+        ]
+        assert not _find_vol(result.volumes, f"/home/dev/.{agent}").read_only
+        assert roster.providers[provider].relayed_hosts() <= set(result.egress.provider_allow)
+
+    def test_a_task_without_an_exposed_login_names_none(self, base_spec, roster):
+        """The variable is absent unless an agent runs on an exposed login."""
+        result = assemble_container_env(base_spec, roster, caller_manages_vault=True)
+        assert EXPOSED_LOGINS_ENV not in result.env
 
     @pytest.mark.parametrize("held", ["", '{"claudeAiOauth": {"accessToken": "real"}}'])
     def test_the_login_files_follow_the_folder_the_launch_mounts(
@@ -1876,7 +1911,7 @@ class TestSharedConfigMountsUnit:
 
 
 class TestExposedProviderMaterialization:
-    """`_materialize_exposed_providers` surfaces exposed creds as TEROK_PROVIDER_* handles."""
+    """`_materialize_exposed_providers` names exposed agents and surfaces their logins as handles."""
 
     def test_emits_real_token_and_direct_upstream_base(self, roster, tmp_path):
         """An exposed provider gets the same handle shape as a routed one — but the
@@ -1904,11 +1939,32 @@ class TestExposedProviderMaterialization:
             env["TEROK_PROVIDER_ANTHROPIC_BASE_ANTHROPIC_MESSAGES"] == "https://api.anthropic.com"
         )
 
-    def test_skips_provider_without_credential_file(self, roster, tmp_path):
-        """A missing/unreadable credential file is skipped, not fatal."""
+    def test_names_the_agent_without_a_credential_file(self, roster, tmp_path):
+        """A missing login is not fatal and not silent: the agent is named, with no handle."""
         from terok_executor.container.env import _materialize_exposed_providers
 
-        assert _materialize_exposed_providers(roster, tmp_path, frozenset({"claude"})) == {}
+        env = _materialize_exposed_providers(roster, tmp_path, frozenset({"claude"}))
+        assert env == {EXPOSED_LOGINS_ENV: "claude"}
+
+    def test_the_marker_of_a_vault_login_gets_no_handle(self, roster, tmp_path):
+        """terok's own marker file would hand every harness a bearer that no provider accepts."""
+        from terok_executor.container.env import _materialize_exposed_providers
+
+        write_login_state(roster, {"anthropic": {"type": "oauth", "access_token": "s"}}, tmp_path)
+        assert (
+            PHANTOM_CREDENTIALS_MARKER
+            in (tmp_path / "_claude-config" / ".credentials.json").read_text()
+        )
+        env = _materialize_exposed_providers(roster, tmp_path, frozenset({"claude"}))
+        assert env == {EXPOSED_LOGINS_ENV: "claude"}
+
+    def test_names_every_exposed_agent_of_the_roster(self, roster, tmp_path):
+        """The names are those of the agents, sorted; an entry the roster lacks is left out."""
+        from terok_executor.container.env import _materialize_exposed_providers
+
+        exposed = frozenset({"codex", "claude", "not-in-this-image"})
+        env = _materialize_exposed_providers(roster, tmp_path, exposed)
+        assert env == {EXPOSED_LOGINS_ENV: "claude,codex"}
 
 
 class TestEgressProjection:

@@ -164,6 +164,7 @@ depends_on = [
     "terok_executor.credentials.vault_config",
     "terok_executor.integrations.sandbox",
     "terok_executor.paths",
+    "terok_executor.provider.wrappers",
     "terok_executor.roster.types",
     "terok_executor.vault_addr",
 ]

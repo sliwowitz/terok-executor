@@ -554,6 +554,45 @@ def with_task_token(login: bytes, auth: AuthProvider, tokens: Mapping[str, str])
     return login
 
 
+def exposed_logins(roster: AgentRoster, mounts_base: Path, entries: Set[str]) -> frozenset[str]:
+    """Return the *entries* whose folder under *mounts_base* holds a login.
+
+    A launch reads an exposed login through
+    [`login_bearer`][terok_executor.credentials.auth.login_bearer] too, so a
+    listing built on this function names a login exactly when a launch finds
+    one.  A login file that is refused as unsafe counts as no login, and a
+    warning names it.  *roster* names the folders to look in.
+    """
+    held: set[str] = set()
+    for entry in entries:
+        try:
+            if login_bearer(roster, mounts_base, entry):
+                held.add(entry)
+        except UnsafePathError as exc:
+            print(f"Warning [credentials]: no usable login for {entry!r}: {exc}", file=sys.stderr)
+    return frozenset(held)
+
+
+def login_bearer(roster: AgentRoster, mounts_base: Path, entry: str) -> str | None:
+    """Return the bearer in *entry*'s login files under *mounts_base*, or ``None``.
+
+    This is the single reading of a login that an agent keeps in its own
+    folder.  A folder without a bearer holds no login: the agent never logged
+    in there, it logged out, or the file is terok's own marker for a login
+    that the vault holds.
+    """
+    from .extractors import extract_credential
+
+    if not (info := roster.auth_providers.get(entry)):
+        return None
+    try:
+        credential = extract_credential(entry, mounts_base / info.host_dir_name)
+    except ValueError:
+        return None
+    bearer = credential.get("access_token") or credential.get("token") or credential.get("key")
+    return bearer if bearer and bearer != _LOGIN_MARKERS.get(entry) else None
+
+
 # ── Private helpers ──
 
 

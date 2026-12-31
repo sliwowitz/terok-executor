@@ -194,7 +194,9 @@ class ContainerEnvSpec:
     ([terok-ai/terok#873](https://github.com/terok-ai/terok/issues/873)).
     Providers in this set keep the writable bind — used by terok's
     experimental ``expose_oauth_token`` mode where the agent intentionally
-    manages its own token.
+    manages its own token.  The task names them in
+    [`EXPOSED_LOGINS_ENV`][terok_executor.provider.wrappers.EXPOSED_LOGINS_ENV],
+    and their wrappers start them whether or not the launch found a login.
     """
 
     # -- Provider selection ------------------------------------------------
@@ -402,10 +404,11 @@ def assemble_container_env(
     if spec.scan_leaked_creds:
         _warn_leaked_credentials(mounts_base, roster)
 
-    # 9c. Materialize exposed-credential providers into the same generic handle
-    #     as vault-routed ones, so harnesses (pi) select them uniformly via
-    #     --provider — no consumer special-cases the exposed set.  Runs regardless
-    #     of caller_manages_vault (exposed creds bypass the vault either way).
+    # 9c. Exposed logins: name the agents that run on one, and materialize each
+    #     login found into the same generic handle as vault-routed providers, so
+    #     harnesses (pi) select them uniformly via --provider — no consumer
+    #     special-cases the exposed set.  Runs regardless of caller_manages_vault
+    #     (exposed creds bypass the vault either way).
     if spec.expose_credential_providers:
         env.update(
             _materialize_exposed_providers(roster, mounts_base, spec.expose_credential_providers)
@@ -691,32 +694,29 @@ def _set_provider_handle(
 def _materialize_exposed_providers(
     roster: AgentRoster, mounts_base: Path, expose_credential_providers: frozenset[str]
 ) -> dict[str, str]:
-    """Materialize ``TEROK_PROVIDER_<NAME>_*`` handles for exposed providers.
+    """Return the task environment for the logins that agents keep in their own folders.
 
-    Exposed mode bypasses the vault: the real token is written only to the
-    provider's credential mount.  Read it (host-side) and emit the same handle a
-    vault-routed provider gets — real token, base pointing at the upstream
-    directly — so a harness selects exposed and proxied providers uniformly.
-    Missing or unreadable credentials are skipped.
+    Exposed mode bypasses the vault: the login is a file in the agent's
+    folder, and the task mounts that folder writable.  The agent renews the
+    login there and asks for one itself, and every task that mounts the folder
+    reads the same file.  A launch therefore names each such agent in
+    [`EXPOSED_LOGINS_ENV`][terok_executor.provider.wrappers.EXPOSED_LOGINS_ENV],
+    whether it finds a login or not, and the agent's wrapper starts the agent
+    without a provider handle.
+
+    A login that this launch does find also becomes the handle a vault-routed
+    provider gets — real token, base pointing at the upstream directly — so a
+    harness selects exposed and proxied providers uniformly.
     """
-    from terok_executor.credentials.extractors import extract_credential
+    from terok_executor.credentials.auth import login_bearer
+    from terok_executor.provider.wrappers import EXPOSED_LOGINS_ENV
 
-    env: dict[str, str] = {}
-    for entry in expose_credential_providers:
-        auth_info = roster.auth_providers.get(entry)
-        if not auth_info:
-            continue
-        provider_name = auth_info.credential_provider or entry
-        provider = roster.providers.get(provider_name)
-        if not (provider and provider.serves):
-            continue
-        try:
-            cred = extract_credential(entry, mounts_base / auth_info.host_dir_name)
-        except ValueError:
-            continue
-        token = cred.get("access_token") or cred.get("token") or cred.get("key")
-        if token:
-            _set_provider_handle(env, provider, token, provider.upstream)
+    exposed = sorted(expose_credential_providers & roster.auth_providers.keys())
+    env = {EXPOSED_LOGINS_ENV: ",".join(exposed)} if exposed else {}
+    for entry in exposed:
+        provider = roster.providers.get(roster.auth_providers[entry].credential_provider or entry)
+        if provider and provider.serves and (bearer := login_bearer(roster, mounts_base, entry)):
+            _set_provider_handle(env, provider, bearer, provider.upstream)
     return env
 
 

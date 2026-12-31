@@ -299,6 +299,8 @@ A launch does not change a credential file that holds a real credential.
 (`expose_credential_providers`) is not in the vault, so it exists only in the
 tree that it was written to. Every task that mounts this tree reads and renews
 the same file, and the firewall allows the provider's hosts for these tasks.
+The agent starts in such a task before the tree holds a login, and asks for
+one itself (see [Wrapper flags](agents.md#wrapper-flags)).
 
 ## Per-Provider Credential Extractors
 

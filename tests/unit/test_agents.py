@@ -159,7 +159,7 @@ class TestRuntimeProviderWrappers:
         wrapper = generate_agent_wrapper(AGENTS["codex"])
         assert 'local _eff="${_provider:-openai}"' in wrapper
         assert 'local _handle="TEROK_PROVIDER_${_eff^^}_BASE_OPENAI_RESPONSES"' in wrapper
-        assert 'if [ -z "${!_handle:-}" ]; then' in wrapper
+        assert 'if [ -z "${!_handle:-}" ] && [ -z "$_own_login" ]; then' in wrapper
         assert "codex has no authenticated openai-responses provider" in wrapper
         assert "terok auth codex" in wrapper
 
