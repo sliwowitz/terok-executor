@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.6.1 — Secondary Phase Modulator
+
+* fix: start an agent on an exposed login without a provider handle in https://github.com/terok-ai/terok-executor/pull/632
+
+**Full Changelog**: https://github.com/terok-ai/terok-executor/compare/v0.6.0...v0.6.1
+
 ## v0.6.0 — Babel
 
 - **Breaking:** a container start never resets, cleans or clones again into a workspace that has content. A caller authorizes one initial clone into an empty workspace, and the Git reset mode is gone. Rebuild the agent and project images: images of earlier releases do not start ([#618](https://github.com/terok-ai/terok-executor/pull/618)).
