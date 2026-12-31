@@ -28,7 +28,8 @@ import json
 import logging
 import os
 import stat
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
@@ -546,13 +547,7 @@ def _shared_config_mounts(
         if m.writable or m.provider in expose_credential_providers:
             continue
 
-        if logins and host_file in logins:
-            credential = logins[host_file]
-        else:
-            try:
-                credential = read_untrusted_bytes(host_file, max_bytes=MAX_CREDENTIAL_BYTES)
-            except FileNotFoundError:
-                credential = b""
+        credential = _read_credential(host_file, logins or {})
         snapshot = inputs_dir / "credential-shadows" / m.host_dir / m.credential_file
         if task_tokens:
             credential = with_task_token(credential, auth_providers[m.provider], task_tokens)
@@ -593,6 +588,16 @@ def _agent_config_mounts(
             )
         )
     return volumes
+
+
+def _read_credential(host_file: Path, logins: Mapping[Path, bytes]) -> bytes:
+    """Return this launch's own copy of a login file, else the shared one, else nothing."""
+    if host_file in logins:
+        return logins[host_file]
+    try:
+        return read_untrusted_bytes(host_file, max_bytes=MAX_CREDENTIAL_BYTES)
+    except FileNotFoundError:
+        return b""
 
 
 def _clamp_credential_mode(host_file: Path) -> None:
@@ -763,161 +768,195 @@ def _inject_vault_tokens(
     versus a soft-fail to empty results (standalone default).
     """
     from terok_executor.credentials.auth import write_login_state
-    from terok_executor.credentials.extractors import credential_type
     from terok_executor.credentials.vault_commands import scan_leaked_credentials
     from terok_executor.integrations.sandbox import SandboxConfig
 
     cfg = SandboxConfig()
-
-    # Provider YAML is live host configuration, not image content. Update vault
-    # routes before token assembly. Then, the next task can use a new provider
-    # without a manual command or an image rebuild.
     try:
-        roster.ensure_vault_routes(cfg=cfg)
-    except Exception:
-        _logger.exception("Vault route generation failed")
+        grants = _issue_vault_grants(roster, cfg, scope, task_id, credential_set)
+    except _VaultUnavailable as exc:
         if vault_required:
-            raise SystemExit(
-                "Terok could not generate vault routes. Read the logs for details."
-            ) from None
+            raise SystemExit(str(exc)) from None
         return {}, {}, {}
-
-    vault_routes = roster.vault_routes
-    try:
-        db = cfg.open_credential_db()
-    except Exception:
-        _logger.exception("Vault DB unavailable")
-        if vault_required:
-            raise SystemExit("Vault DB unavailable. Check logs for details.") from None
+    if not grants.tokens and not grants.ssh_token:
         return {}, {}, {}
-
-    try:
-        stored = set(db.list_credentials(credential_set))
-        routed = stored & vault_routes.keys()
-
-        # SSH signer token is independent of provider credentials — a project
-        # with SSH keys but no API creds should still get TEROK_SSH_SIGNER_*.
-        ssh_token = _load_ssh_signer_token(db, cfg, scope, task_id)
-
-        if not routed and not ssh_token:
-            return {}, {}, {}
-
-        credentials: dict[str, dict] = {}
-        tokens: dict[str, str] = {}
-        for name in routed:
-            credentials[name] = db.load_credential(credential_set, name)
-            tokens[name] = db.create_token(scope, task_id, credential_set, name)
-
-        # Per-container port if the caller allocated one (production
-        # path); fallback to the host-singleton ``cfg`` field for tests
-        # + ad-hoc callers that don't pass one.  In production the runner
-        # always provides ``per_container`` so concurrent containers get
-        # distinct ports.
-        allocated_port = (
-            per_container.token_broker_port if per_container is not None else cfg.token_broker_port
-        )
-    except Exception:
-        _logger.exception("Vault token injection failed")
-        if vault_required:
-            raise SystemExit("Vault token injection failed. Check logs for details.") from None
-        return {}, {}, {}
-    finally:
-        db.close()
 
     real_logins = {agent for agent, _ in scan_leaked_credentials(mounts_base, roster=roster)}
     logins = write_login_state(
-        roster, credentials, mounts_base, keep=expose_credential_providers | real_logins
+        roster, grants.credentials, mounts_base, keep=expose_credential_providers | real_logins
     )
 
+    # Per-container ports if the caller allocated them (production path);
+    # fallback to the host-singleton ``cfg`` fields for tests + ad-hoc
+    # callers that don't pass them.  In production the runner always
+    # provides ``per_container`` so concurrent containers get distinct ports.
+    ports = per_container if per_container is not None else cfg
     use_socket = vault_transport == "socket"
-    port = None if use_socket else allocated_port
-    # Resolve the single container-side vault address used by every
-    # socket/URL injection below.  Socket mode points at the mounted host
-    # socket + a loopback HTTP bridge; TCP mode points at the broker's TCP
-    # endpoint + a socat-fronted Unix socket.  Agents don't decide per-route
-    # any more — addressing is centralised.
+    broker_port = None if use_socket else ports.token_broker_port
+
+    env: dict[str, str] = {}
+    for name in grants.tokens:
+        env |= _routed_provider_env(roster, name, grants, broker_port)
+    if grants.tokens:
+        env |= _vault_bridge_env(roster, grants, broker_port, use_socket=use_socket)
+    if grants.ssh_token:
+        env["TEROK_SSH_SIGNER_TOKEN"] = grants.ssh_token
+        if use_socket:
+            env["TEROK_SSH_SIGNER_SOCKET"] = CONTAINER_SSH_SIGNER_SOCKET
+        elif ports.ssh_signer_port is not None:
+            env["TEROK_SSH_SIGNER_PORT"] = str(ports.ssh_signer_port)
+
+    _logger.debug("Vault: injected %d env vars for %s", len(env), list(grants.tokens))
+    return env, grants.tokens, logins
+
+
+class _VaultUnavailable(Exception):
+    """A vault step failed; the message tells the operator which one."""
+
+
+@dataclass(frozen=True)
+class _VaultGrants:
+    """What the vault issued to one task."""
+
+    credentials: dict[str, dict]
+    """Stored credentials of the routed providers, in roster order."""
+
+    tokens: dict[str, str]
+    """The task's phantom token for each of these providers."""
+
+    ssh_token: str | None
+    """The task's SSH signer token, when its scope has keys."""
+
+
+@contextmanager
+def _vault_step(failure: str, message: str) -> Iterator[None]:
+    """Log an error in the block as *failure* and raise ``_VaultUnavailable`` with *message*."""
+    try:
+        yield
+    except Exception as exc:
+        _logger.exception(failure)
+        raise _VaultUnavailable(message) from exc
+
+
+def _issue_vault_grants(
+    roster: AgentRoster, cfg: SandboxConfig, scope: str, task_id: str, credential_set: str
+) -> _VaultGrants:
+    """Mint this task's tokens for every routed provider with a stored credential."""
+    # Provider YAML is live host configuration, not image content. Update vault
+    # routes before token assembly. Then, the next task can use a new provider
+    # without a manual command or an image rebuild.
+    with _vault_step(
+        "Vault route generation failed",
+        "Terok could not generate vault routes. Read the logs for details.",
+    ):
+        roster.ensure_vault_routes(cfg=cfg)
+
+    with _vault_step("Vault DB unavailable", "Vault DB unavailable. Check logs for details."):
+        db = cfg.open_credential_db()
+
+    with (
+        closing(db),
+        _vault_step(
+            "Vault token injection failed",
+            "Vault token injection failed. Check logs for details.",
+        ),
+    ):
+        stored = set(db.list_credentials(credential_set))
+        routed = [name for name in roster.vault_routes if name in stored]
+        # SSH signer token is independent of provider credentials — a project
+        # with SSH keys but no API creds should still get TEROK_SSH_SIGNER_*.
+        ssh_token = _load_ssh_signer_token(db, cfg, scope, task_id)
+        credentials = {name: db.load_credential(credential_set, name) for name in routed}
+        tokens = {name: db.create_token(scope, task_id, credential_set, name) for name in routed}
+    return _VaultGrants(credentials, tokens, ssh_token)
+
+
+def _routed_provider_env(
+    roster: AgentRoster, name: str, grants: _VaultGrants, broker_port: int | None
+) -> dict[str, str]:
+    """Return the variables that send one provider's clients through the vault.
+
+    Every socket/URL variable gets the same container-side address: the
+    bridge that runs in both transports.  Agents don't decide per route —
+    addressing is centralised in
+    [`resolve_vault_location`][terok_executor.credentials.vault_config.resolve_vault_location].
+    """
+    from terok_executor.credentials.extractors import credential_type
     from terok_executor.credentials.vault_config import resolve_vault_location
+    from terok_executor.vault_addr import LOOPBACK_VAULT_PORT, VAULT_TLS_CERT
+
+    route = roster.vault_routes[name]
+    provider = roster.providers.get(name)
+    token = grants.tokens[name]
+    location = resolve_vault_location(token_broker_port=broker_port)
+    env: dict[str, str] = {}
+
+    stored_type = credential_type(grants.credentials[name])
+    token_var = route.token_env.get(stored_type) or route.token_env.get("_default")
+    if token_var:
+        env[token_var] = token
+    env.update(dict.fromkeys(route.token_env_aliases, token))
+
+    if route.socket_env:
+        env[route.socket_env] = location.socket
+    if route.ca_cert_env:
+        env[route.ca_cert_env] = VAULT_TLS_CERT
+    if route.base_url_env:
+        env[route.base_url_env] = location.url
+
+    # OpenCode base URL override for proxied providers — point the wrapper
+    # at the vault loopback (with the provider's served path) instead of
+    # its direct endpoint.  Using the served path is what gets OpenRouter's
+    # mandatory ``/api`` segment right (``/api/v1``, not ``/v1``).
+    if provider and provider.opencode_config:
+        oc_path = provider.serves.get("openai-chat", "/v1")
+        env[f"TEROK_OC_{name.upper()}_BASE_URL"] = f"{location.url}{oc_path}"
+
+    # Materialize a generic per-provider handle so a harness (opencode, pi)
+    # can select ANY authenticated, protocol-compatible provider at runtime
+    # via --provider — not just its bound default.  Routed providers go
+    # through the vault, so the base is the loopback plus the served path.
+    if provider and provider.serves:
+        _set_provider_handle(env, provider, token, location.url)
+
+    # The gitlab provider (glab CLI) uses its own host+protocol split; in
+    # socket mode it rides the same in-container loopback bridge as every
+    # other HTTP-only client.
+    if name == "gitlab":
+        env["API_PROTOCOL"] = "http"
+        env["GITLAB_API_HOST"] = (
+            f"host.containers.internal:{broker_port}"
+            if broker_port
+            else f"localhost:{LOOPBACK_VAULT_PORT}"
+        )
+    return env
+
+
+def _vault_bridge_env(
+    roster: AgentRoster, grants: _VaultGrants, broker_port: int | None, *, use_socket: bool
+) -> dict[str, str]:
+    """Return the variables that start the in-container bridges to the vault."""
     from terok_executor.vault_addr import (
         LOOPBACK_VAULT_PORT,
         LOOPBACK_VAULT_TLS_PORT,
         VAULT_LOOPBACK_PORT_ENV,
-        VAULT_TLS_CERT,
         VAULT_TLS_PORT_ENV,
     )
 
-    location = resolve_vault_location(token_broker_port=port)
-    host_tcp = f"host.containers.internal:{port}" if port else None
-    env: dict[str, str] = {}
-
-    for name, route in vault_routes.items():
-        if name not in routed:
-            continue
-
-        stored_type = credential_type(credentials[name])
-        token_var = route.token_env.get(stored_type) or route.token_env.get("_default")
-        if token_var:
-            env[token_var] = tokens[name]
-        env.update(dict.fromkeys(route.token_env_aliases, tokens[name]))
-
-        if route.socket_env:
-            env[route.socket_env] = location.socket
-        if route.ca_cert_env:
-            env[route.ca_cert_env] = VAULT_TLS_CERT
-        if route.base_url_env:
-            env[route.base_url_env] = location.url
-
-        # OpenCode base URL override for proxied providers — point the wrapper
-        # at the vault loopback (with the provider's served path) instead of
-        # its direct endpoint.  Using the served path is what gets OpenRouter's
-        # mandatory ``/api`` segment right (``/api/v1``, not ``/v1``).
-        provider = roster.providers.get(name)
-        if provider and provider.opencode_config:
-            oc_path = provider.serves.get("openai-chat", "/v1")
-            env[f"TEROK_OC_{name.upper()}_BASE_URL"] = f"{location.url}{oc_path}"
-
-        # Materialize a generic per-provider handle so a harness (opencode, pi)
-        # can select ANY authenticated, protocol-compatible provider at runtime
-        # via --provider — not just its bound default.  Routed providers go
-        # through the vault, so the base is the loopback plus the served path.
-        if provider and provider.serves:
-            _set_provider_handle(env, provider, tokens[name], location.url)
-        # The gitlab provider (glab CLI) uses its own host+protocol split; in
-        # socket mode it rides the same in-container loopback bridge as every
-        # other HTTP-only client.
-        if name == "gitlab":
-            env["API_PROTOCOL"] = "http"
-            env["GITLAB_API_HOST"] = host_tcp if host_tcp else f"localhost:{LOOPBACK_VAULT_PORT}"
-
-    if routed:
-        if use_socket:
-            env["TEROK_VAULT_SOCKET"] = CONTAINER_VAULT_SOCKET
-        elif port:
-            env["TEROK_TOKEN_BROKER_PORT"] = str(port)
-        # The in-container loopback bridge runs in both transports
-        # (socat unix→vault.sock or socat tcp→host:broker), so the URL
-        # http://localhost:9419/v1 is uniform — agents and patched
-        # config files never see per-container host details.
-        env[VAULT_LOOPBACK_PORT_ENV] = str(LOOPBACK_VAULT_PORT)
-        # The TLS bridge serves only agents that trust it; without one, the
-        # container makes no certificate and needs no openssl.
-        if any(vault_routes[name].ca_cert_env for name in routed):
-            env[VAULT_TLS_PORT_ENV] = str(LOOPBACK_VAULT_TLS_PORT)
-
-    if ssh_token:
-        env["TEROK_SSH_SIGNER_TOKEN"] = ssh_token
-        if use_socket:
-            env["TEROK_SSH_SIGNER_SOCKET"] = CONTAINER_SSH_SIGNER_SOCKET
-        else:
-            # Per-container port (production); fallback to cfg (tests).
-            # See ``port`` resolution above for the same shape.
-            ssh_port = (
-                per_container.ssh_signer_port if per_container is not None else cfg.ssh_signer_port
-            )
-            if ssh_port is not None:
-                env["TEROK_SSH_SIGNER_PORT"] = str(ssh_port)
-
-    _logger.debug("Vault: injected %d env vars for %s", len(env), routed)
-    return env, tokens, logins
+    # The in-container loopback bridge runs in both transports
+    # (socat unix→vault.sock or socat tcp→host:broker), so the URL
+    # http://localhost:9419/v1 is uniform — agents and patched
+    # config files never see per-container host details.
+    env = {VAULT_LOOPBACK_PORT_ENV: str(LOOPBACK_VAULT_PORT)}
+    if use_socket:
+        env["TEROK_VAULT_SOCKET"] = CONTAINER_VAULT_SOCKET
+    elif broker_port:
+        env["TEROK_TOKEN_BROKER_PORT"] = str(broker_port)
+    # The TLS bridge serves only agents that trust it; without one, the
+    # container makes no certificate and needs no openssl.
+    if any(roster.vault_routes[name].ca_cert_env for name in grants.tokens):
+        env[VAULT_TLS_PORT_ENV] = str(LOOPBACK_VAULT_TLS_PORT)
+    return env
 
 
 def _load_ssh_signer_token(

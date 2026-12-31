@@ -125,8 +125,18 @@ def _resolve_host_git_identity() -> tuple[str | None, str | None]:
     return name, email
 
 
+def _host_authorship() -> dict[str, str | None]:
+    """Return the runner arguments that credit the host's git user, or none without one."""
+    name, email = _resolve_host_git_identity()
+    if not name:
+        print("Warning: --git-identity-from-host: git config user.name not set, skipping")
+        return {}
+    print(f"Git identity from host: {name} <{email or 'nobody@localhost'}>")
+    return {"human_name": name, "human_email": email, "authorship": "agent-human"}
+
+
 def _handle_run(
-    *,
+    *,  # NOSONAR(S107) - one parameter per CLI option; the dispatcher passes them by keyword
     agent: str,
     repo: str | None = None,
     prompt: str | None = None,
@@ -167,16 +177,6 @@ def _handle_run(
 
     from .container.runner import AgentRunner
 
-    # Resolve human identity from host git config if requested
-    human_name = human_email = authorship = None
-    if git_identity_from_host:
-        human_name, human_email = _resolve_host_git_identity()
-        if human_name:
-            authorship = "agent-human"
-            print(f"Git identity from host: {human_name} <{human_email or 'nobody@localhost'}>")
-        else:
-            print("Warning: --git-identity-from-host: git config user.name not set, skipping")
-
     # Bare ``run <agent>`` works on an isolated clone of the current repo;
     # with --workspace the mounted directory's own content is the default.
     if repo is None and workspace is None:
@@ -196,9 +196,7 @@ def _handle_run(
         "cpus": cpus,
         "workspace": Path(workspace) if workspace else None,
         "ephemeral": ephemeral,
-        "human_name": human_name,
-        "human_email": human_email,
-        "authorship": authorship,
+        **(_host_authorship() if git_identity_from_host else {}),
         "shared_dir": resolved_shared_dir,
         "timezone": timezone,
     }
@@ -228,7 +226,7 @@ def _handle_run(
 
 
 def _handle_run_tool(
-    *,
+    *,  # NOSONAR(S107) - one parameter per CLI option; the dispatcher passes them by keyword
     tool: str,
     repo: str | None = None,
     branch: str | None = None,

@@ -25,7 +25,8 @@ import os
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable, Mapping, Set
+from collections.abc import Callable, Iterator, Mapping, Set
+from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -427,6 +428,11 @@ def authenticate(
         return
 
     print(f"Authenticate {info.label}:\n")
+    _choose_method(methods)()
+
+
+def _choose_method(methods: list[tuple[str, Callable[[], None]]]) -> Callable[[], None]:
+    """Let the operator pick one of the labelled *methods*."""
     for i, (label, _) in enumerate(methods, 1):
         print(f"  {i}. {label}")
     print()
@@ -437,7 +443,7 @@ def authenticate(
             raise ValueError
     except ValueError:
         raise SystemExit(f"Invalid choice: {choice!r}") from None
-    methods[index][1]()
+    return methods[index][1]
 
 
 def _resolve_image(image: str | Callable[[], str] | None, provider: str) -> str:
@@ -995,10 +1001,62 @@ def _capture_credentials(
     is **not** stored in the vault DB — Claude manages its own token lifecycle
     directly, and vault-side refresh would invalidate the exposed token.
     """
-    from .extractors import CRED_TYPE_OAUTH, credential_type, extract_credential
+    from .extractors import CRED_TYPE_OAUTH, credential_type
+
+    cred_data = _extract_or_report(provider_name, auth_dir)
+    if cred_data is None:
+        return
+
+    is_oauth = credential_type(cred_data) == CRED_TYPE_OAUTH
+    post_capture = _OAUTH_MOUNT_WRITERS.get(provider_name) if is_oauth else None
+    # Tier 3 bypass: the host-side vault never refreshes the token, so the
+    # container must own its lifecycle.  Storing in the DB would let the
+    # background refresher rotate a token nobody brokers back to the mount.
+    exposed_directly = expose_token and post_capture is not None
+
+    if not exposed_directly and not _store_or_report(
+        provider_name, cred_data, credential_set, auth_provider
+    ):
+        return
+
+    # Reconcile the shared mount with the captured credential.  Provider-specific
+    # writers drop a phantom marker (proxied mode) or copy the real file (exposed).
+    if post_capture is not None:
+        if mounts_base is None:
+            from terok_executor.paths import mounts_dir
+
+            mounts_base = mounts_dir()
+        with _failure_as_warning(f"could not reconcile {provider_name} mount"):
+            post_capture(auth_dir, mounts_base, cred_data, expose_token)
+
+    # Apply declarative post-capture state from roster YAML
+    if auth_provider and auth_provider.post_capture_state:
+        with _failure_as_warning(f"could not apply post_capture_state for {provider_name}"):
+            _apply_post_capture_state(
+                auth_provider.host_dir_name,
+                auth_provider.post_capture_state,
+                mounts_base,
+            )
+
+    _refresh_vault_routes(route_refresher)
+    if exposed_directly:
+        _out.print(
+            f"\n[green]Credentials for {provider_name} are available directly. "
+            "The vault database is bypassed.[/green]"
+        )
+    else:
+        _out.print(
+            f"\n[green]Stored credentials for {provider_name}. "
+            f"Credential set: {credential_set}.[/green]"
+        )
+
+
+def _extract_or_report(provider_name: str, auth_dir: Path) -> dict | None:
+    """Return the credential the login left in *auth_dir*, or report why there is none."""
+    from .extractors import extract_credential
 
     try:
-        cred_data = extract_credential(provider_name, auth_dir)
+        return extract_credential(provider_name, auth_dir)
     except UnsafePathError:
         raise
     except Exception as exc:
@@ -1017,88 +1075,49 @@ def _capture_credentials(
             print(f"\nFiles found in auth dir ({len(files)}):")
             for f in files[:20]:
                 print(f"  {f}")
-        return
+        return None
 
-    is_oauth = credential_type(cred_data) == CRED_TYPE_OAUTH
-    post_capture = _OAUTH_MOUNT_WRITERS.get(provider_name) if is_oauth else None
-    # Tier 3 bypass: the host-side vault never refreshes the token, so the
-    # container must own its lifecycle.  Storing in the DB would let the
-    # background refresher rotate a token nobody brokers back to the mount.
-    exposed_directly = expose_token and post_capture is not None
 
-    if not exposed_directly:
-        try:
-            from terok_executor.integrations.sandbox import SandboxConfig
+def _store_or_report(
+    provider_name: str,
+    cred_data: dict,
+    credential_set: str,
+    auth_provider: AuthProvider | None,
+) -> bool:
+    """Store the captured credential in the vault DB; report a failure and return ``False``."""
+    try:
+        from terok_executor.integrations.sandbox import SandboxConfig
 
-            cfg = SandboxConfig()
-            db = cfg.open_credential_db(prompt_on_tty=True)
-            try:
-                # Store under the resolved provider name (claude → anthropic);
-                # the mount writer above stays keyed by the agent's auth dir.
-                cred_provider = (
-                    auth_provider.credential_provider or provider_name
-                    if auth_provider is not None
-                    else credential_provider(provider_name)
-                )
-                db.store_credential(credential_set, cred_provider, cred_data)
-            finally:
-                db.close()
-        except Exception as exc:
-            _err.print(
-                f"\n[red]Error [auth]: failed to store credentials for {provider_name} "
-                f"in vault DB: {type(exc).__name__}: {exc}[/red]"
-            )
-            _err.print(
-                "[red]The auth flow completed but credentials were not saved to the vault DB.[/red]"
-            )
-            return
-
-    # Reconcile the shared mount with the captured credential.  Provider-specific
-    # writers drop a phantom marker (proxied mode) or copy the real file (exposed).
-    if post_capture is not None:
-        if mounts_base is None:
-            from terok_executor.paths import mounts_dir
-
-            mounts_base = mounts_dir()
-        try:
-            post_capture(auth_dir, mounts_base, cred_data, expose_token)
-        except UnsafePathError:
-            raise
-        except Exception as exc:  # noqa: BLE001
-            _err.print(
-                f"[yellow]Warning: could not reconcile {provider_name} mount: {exc}[/yellow]"
-            )
-
-    # Apply declarative post-capture state from roster YAML
-    if auth_provider and auth_provider.post_capture_state:
-        try:
-            _apply_post_capture_state(
-                auth_provider.host_dir_name,
-                auth_provider.post_capture_state,
-                mounts_base,
-            )
-        except UnsafePathError:
-            raise
-        except Exception as exc:  # noqa: BLE001
-            _err.print(
-                f"[yellow]Warning: could not apply post_capture_state for "
-                f"{provider_name}: {exc}[/yellow]"
-            )
-
-    if route_refresher is None:
-        _refresh_vault_routes()
-    else:
-        _refresh_vault_routes(route_refresher)
-    if exposed_directly:
-        _out.print(
-            f"\n[green]Credentials for {provider_name} are available directly. "
-            "The vault database is bypassed.[/green]"
+        # Store under the resolved provider name (claude → anthropic);
+        # the mount writers stay keyed by the agent's auth dir.
+        cred_provider = (
+            auth_provider.credential_provider or provider_name
+            if auth_provider is not None
+            else credential_provider(provider_name)
         )
-    else:
-        _out.print(
-            f"\n[green]Stored credentials for {provider_name}. "
-            f"Credential set: {credential_set}.[/green]"
+        with closing(SandboxConfig().open_credential_db(prompt_on_tty=True)) as db:
+            db.store_credential(credential_set, cred_provider, cred_data)
+    except Exception as exc:
+        _err.print(
+            f"\n[red]Error [auth]: failed to store credentials for {provider_name} "
+            f"in vault DB: {type(exc).__name__}: {exc}[/red]"
         )
+        _err.print(
+            "[red]The auth flow completed but credentials were not saved to the vault DB.[/red]"
+        )
+        return False
+    return True
+
+
+@contextmanager
+def _failure_as_warning(what: str) -> Iterator[None]:
+    """Let the auth flow go on after a failure, except when a path is unsafe."""
+    try:
+        yield
+    except UnsafePathError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        _err.print(f"[yellow]Warning: {what}: {exc}[/yellow]")
 
 
 def _claude_oauth_mount_writer(

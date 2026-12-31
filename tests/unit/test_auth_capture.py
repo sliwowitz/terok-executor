@@ -143,7 +143,7 @@ class TestCaptureCredentials:
             )
             _capture_credentials("claude", tmp_path, "default")
 
-        refresh_routes.assert_called_once_with()
+        refresh_routes.assert_called_once_with(None)
 
     def test_route_failure_does_not_report_oauth_success(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
@@ -1014,7 +1014,7 @@ class TestCaptureWithExposeToken:
                 "claude", tmp_path, "default", mounts_base=mounts, expose_token=True
             )
 
-        refresh_routes.assert_called_once_with()
+        refresh_routes.assert_called_once_with(None)
         db = CredentialDB(db_path, passphrase=TEST_VAULT_PASSPHRASE)
         stored = db.load_credential("default", "claude")
         db.close()
