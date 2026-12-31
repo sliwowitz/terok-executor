@@ -116,8 +116,9 @@ class TestProvisionWorkspace:
         runner = AgentRunner(sandbox=_mock_sandbox())
         notes = tmp_path / "notes"
         notes.write_text("keep")
+        repo = tmp_path.as_uri()
         with pytest.raises(SystemExit, match="nonempty"):
-            runner._provision_workspace(workspace=tmp_path, repo=tmp_path.as_uri(), gate=False)
+            runner._provision_workspace(workspace=tmp_path, repo=repo, gate=False)
         provision = runner._provision_workspace(workspace=tmp_path, repo=None, gate=False)
         assert provision.host_dir == tmp_path
         assert notes.read_text() == "keep"
@@ -798,10 +799,13 @@ class TestLaunchPrepared:
         sandbox.runtime.image.return_value.inspect.return_value = ImageInspection(
             id="old-image", labels={INPUTS_PROTOCOL_LABEL: "1"}
         )
+        runner = AgentRunner(sandbox=sandbox)
+        context = BrokerContext("project", "task", "default")
+        env = {"CODE_REPO": tmp_path.as_uri()}
         with pytest.raises(BuildError, match="safe workspace initialization"):
-            AgentRunner(sandbox=sandbox).launch_prepared(
-                broker_context=BrokerContext("project", "task", "default"),
-                env={"CODE_REPO": tmp_path.as_uri()},
+            runner.launch_prepared(
+                broker_context=context,
+                env=env,
                 volumes=[],
                 image="sidecar:old",
                 command=["bash"],

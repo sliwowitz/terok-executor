@@ -167,7 +167,8 @@ class TestGenerateAgentWrapper:
         """Codex leads with ``resume <id>`` interactively and nests it under ``exec`` headless."""
         wrapper = _provider_wrapper("codex")
         p = AGENTS["codex"]
-        assert p.resume_subcommand == "resume" and p.resume_flag is None
+        assert p.resume_subcommand == "resume"
+        assert p.resume_flag is None
         assert (
             '"${_terok_session_file:-' + f"{CONTAINER_TEROK_DIR}/codex-session.txt" + '}"'
             in wrapper

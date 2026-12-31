@@ -993,17 +993,15 @@ class TestStrictValidation:
             with pytest.raises(ValueError, match="broken.*invalid roster YAML"):
                 load_roster()
 
-    def test_every_bundled_yaml_validates(self) -> None:
+    @pytest.mark.parametrize("name", sorted(_load_bundled_agents()))
+    def test_every_bundled_yaml_validates(self, name: str) -> None:
         """Every shipped YAML must pass strict validation — guards against
         regressions where we'd ship a broken file."""
         from terok_executor.roster.loader import _check_roster_version
 
-        for name, data in _load_bundled_agents().items():
-            _check_roster_version(name, data, source=f"bundled {name}")
-            try:
-                RawAgentYaml.model_validate(data)
-            except ValidationError as exc:
-                pytest.fail(f"bundled {name}.yaml fails validation:\n{exc}")
+        data = _load_bundled_agents()[name]
+        _check_roster_version(name, data, source=f"bundled {name}")
+        RawAgentYaml.model_validate(data)
 
 
 class TestToadWrapperCoverage:
@@ -1119,7 +1117,9 @@ class TestImageStorageGenerations:
             roster.for_image({STORAGE_GENERATIONS_LABEL: value})
 
     def test_incomplete_image_manifest_fails_closed(self, roster: AgentRoster) -> None:
+        labels = {
+            AGENTS_LABEL: "opencode,vibe",
+            STORAGE_GENERATIONS_LABEL: json.dumps({"vibe": 0}),
+        }
         with pytest.raises(ValueError, match="does not match"):
-            roster.for_image(
-                {AGENTS_LABEL: "opencode,vibe", STORAGE_GENERATIONS_LABEL: json.dumps({"vibe": 0})}
-            )
+            roster.for_image(labels)

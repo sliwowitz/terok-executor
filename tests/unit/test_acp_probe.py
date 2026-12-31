@@ -98,9 +98,8 @@ def _patch_spawn(monkeypatch: pytest.MonkeyPatch, backend: _CannedBackend) -> No
     @asynccontextmanager
     async def _fake_spawn(_client, command, *args, **_kw):
         assert command == "echo", f"expected command='echo', got {command!r}"
-        assert args and args[0].startswith("terok-"), (
-            f"expected first arg to be wrapper name, got {args!r}"
-        )
+        assert args, "expected the wrapper name as first arg, got none"
+        assert args[0].startswith("terok-"), f"expected first arg to be wrapper name, got {args!r}"
         yield backend, None
 
     monkeypatch.setattr(probe_module, "spawn_agent_process", _fake_spawn)
@@ -253,6 +252,7 @@ class TestProbeClient:
 
         from terok_executor.acp.probe import _ProbeClient
 
+        request = getattr(_ProbeClient(), method)(**args)
         with pytest.raises(RequestError) as exc:
-            asyncio.run(getattr(_ProbeClient(), method)(**args))
+            asyncio.run(request)
         assert exc.value.code == -32601  # method_not_found

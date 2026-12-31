@@ -595,7 +595,8 @@ class TestSharedTaskDir:
         spec = _spec(workspace, envs_dir, shared_dir=shared)
         result = assemble_container_env(spec, roster, caller_manages_vault=True)
         vol = _find_vol(result.volumes, "/shared")
-        assert vol is not None and vol.host_path == shared and vol.sharing == "shared"
+        assert vol is not None
+        assert (vol.host_path, vol.sharing) == (shared, "shared")
         assert result.env["TEROK_SHARED_DIR"] == "/shared"
 
     def test_shared_dir_custom_mount(self, workspace, envs_dir, roster, tmp_path):
@@ -603,7 +604,8 @@ class TestSharedTaskDir:
         spec = _spec(workspace, envs_dir, shared_dir=shared, shared_mount="/data/ipc")
         result = assemble_container_env(spec, roster, caller_manages_vault=True)
         vol = _find_vol(result.volumes, "/data/ipc")
-        assert vol is not None and vol.host_path == shared
+        assert vol is not None
+        assert vol.host_path == shared
         assert result.env["TEROK_SHARED_DIR"] == "/data/ipc"
 
     def test_shared_dir_created(self, workspace, envs_dir, roster, tmp_path):
@@ -631,7 +633,8 @@ class TestExtraVolumes:
         spec = _spec(workspace, envs_dir, extra_volumes=(extra,))
         result = assemble_container_env(spec, roster, caller_manages_vault=True)
         vol = _find_vol(result.volumes, "/home/dev/.ssh")
-        assert vol is not None and vol.host_path == Path("/host/ssh")
+        assert vol is not None
+        assert vol.host_path == Path("/host/ssh")
 
 
 # ---------------------------------------------------------------------------

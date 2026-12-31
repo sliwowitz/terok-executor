@@ -120,7 +120,8 @@ class TestImageNaming:
         _, _, tag_part = tag.partition(":")
         assert len(tag_part) <= 128
         # Agent suffix replaced by a 12-char hex digest — no readable names.
-        assert "claude" not in tag and "codex" not in tag
+        assert "claude" not in tag
+        assert "codex" not in tag
 
     def test_l1_tag_digest_is_stable_and_selection_sensitive(self) -> None:
         long_base = "registry.example.internal/" + "x" * 100 + ":latest"
@@ -222,7 +223,7 @@ class TestBuildProjectImage:
         cmd = run_mock.call_args[0][0]
         assert cmd[:3] == [str(fake_podman), "build", "-f"]
         assert cmd[-1] == str(tmp_path)
-        assert "-t" in cmd and "proj:tag" in cmd
+        assert cmd[cmd.index("-t") + 1] == "proj:tag"
 
     def test_build_args_and_labels(self, tmp_path: Path) -> None:
         from unittest.mock import patch
@@ -1153,7 +1154,7 @@ class TestStageProviderProtocols:
         baked = json.loads(dest.read_text())
         # claude → anthropic-messages, vibe → openai-chat; each lists its servers.
         assert baked["anthropic-messages"] == ["anthropic", "openrouter", "opper"]
-        assert "mistral" in baked["openai-chat"] and "openrouter" in baked["openai-chat"]
+        assert {"mistral", "openrouter"} <= set(baked["openai-chat"])
         # openai-responses isn't spoken by the selection → not advertised.
         assert "openai-responses" not in baked
 
@@ -1732,8 +1733,9 @@ class TestBuildBaseImagesFamily:
 
         l0 = (build_dir / "L0.Dockerfile").read_text()
         l1 = (build_dir / "L1.cli.Dockerfile").read_text()
-        assert "dnf install" in l0 and "apt-get" not in l0
-        assert "dnf install" in l1 and "apt-get" not in l1
+        for dockerfile in (l0, l1):
+            assert "dnf install" in dockerfile
+            assert "apt-get" not in dockerfile
 
     def test_unknown_image_raises_buildError(self, tmp_path: Path) -> None:
         from unittest.mock import patch

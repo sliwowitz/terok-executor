@@ -286,7 +286,8 @@ class TestSSHBridgeCheck:
     def test_probe_guards_on_pidfile(self) -> None:
         check = _make_ssh_bridge_check()
         probe = " ".join(check.probe_cmd)
-        assert "[ -f " in probe and "ssh-agent.pid" in probe
+        assert "[ -f " in probe
+        assert "ssh-agent.pid" in probe
 
 
 class TestVaultBridgeCheck:
@@ -351,7 +352,8 @@ class TestVaultBridgeCheck:
         for socket_mode, pidfile in ((True, "vault-loopback.pid"), (False, "vault-socket.pid")):
             check = _make_vault_bridge_check(socket_mode=socket_mode)
             probe = " ".join(check.probe_cmd)
-            assert "[ -f " in probe and pidfile in probe
+            assert "[ -f " in probe
+            assert pidfile in probe
 
 
 class TestCredentialFileChecks:

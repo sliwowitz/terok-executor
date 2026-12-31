@@ -25,7 +25,7 @@ from terok_executor.krun import (
 )
 
 
-@pytest.fixture()
+@pytest.fixture
 def _vault_backed(tmp_path: Path):
     """Build a ``cfg`` MagicMock whose ``open_credential_db`` yields a real DB.
 
@@ -343,7 +343,8 @@ class TestKrunHostLaunchArgs:
         kp = ensure_krun_host_keypair(cfg=_vault_backed, runtime_dir=runtime_dir)
         assert spec.startswith(f"{kp.public_path}:")
         # Shared relabel, never private — the source is host-wide.
-        assert ",Z" not in spec and ":Z" not in spec
+        assert ",Z" not in spec
+        assert ":Z" not in spec
 
     def test_emits_runtime_signal_env_var(self, tmp_path: Path, _vault_backed) -> None:
         with patch("terok_executor.krun._ensure_safe_runtime_dir", return_value=tmp_path):
