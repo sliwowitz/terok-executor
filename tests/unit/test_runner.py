@@ -484,6 +484,63 @@ class TestAgentRunner:
         idx = list(spec.extra_args).index("-p")
         assert "9999:8080" in spec.extra_args[idx + 1]
 
+    def test_run_web_announces_the_public_url(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """toad and the operator get the same address, quoted for the shell."""
+        sandbox = _mock_sandbox()
+        runner = AgentRunner(sandbox=sandbox)
+
+        with patch.object(runner, "_ensure_images", return_value="terok-l1-cli:test"):
+            runner.run_web(
+                None, workspace=tmp_path, port=9999, public_url="https://toad.example/a?b&c"
+            )
+
+        script = sandbox.run.call_args[0][0].command[-1]
+        assert script.endswith("--public-url 'https://toad.example/a?b&c' /workspace")
+        assert "Toad available at: https://toad.example/a?b&c" in capsys.readouterr().out
+
+    def test_run_tool_in_a_mounted_workspace(self, tmp_path: Path) -> None:
+        """A tool gets the branch and the mount, quoted arguments, and is followed to its end."""
+        sandbox = _mock_sandbox()
+        runner = AgentRunner(sandbox=sandbox)
+
+        with (
+            patch.object(runner, "_ensure_sidecar_image", return_value="terok-l1-sidecar:test"),
+            patch.object(runner, "_direct_credential_env", return_value={}),
+            patch.object(runner, "_stream_headless") as follow,
+        ):
+            cname = runner.run_tool(
+                "coderabbit",
+                None,
+                tool_args=("--base", "my branch"),
+                branch="feat/x",
+                workspace=tmp_path,
+                timeout=30,
+            )
+
+        spec = sandbox.run.call_args[0][0]
+        assert spec.env["GIT_BRANCH"] == "feat/x"
+        assert (tmp_path, "/workspace") in [(v.host_path, v.container_path) for v in spec.volumes]
+        assert spec.command[-1].endswith("coderabbit --base 'my branch'")
+        follow.assert_called_once_with(cname, timeout=90.0)
+
+    def test_run_refuses_an_image_without_the_input_protocol(self, tmp_path: Path) -> None:
+        """An agent image of an old build is refused before anything is prepared."""
+        from terok_executor.container.build import BuildError
+
+        sandbox = _mock_sandbox()
+        sandbox.runtime.image.return_value.inspect.return_value = ImageInspection("old", {})
+        runner = AgentRunner(sandbox=sandbox)
+
+        with (
+            patch.object(runner, "_ensure_images", return_value="terok-l1-cli:old"),
+            patch.object(runner, "_provision_workspace") as provision,
+            pytest.raises(BuildError),
+        ):
+            runner.run_interactive("claude", None, workspace=tmp_path)
+        provision.assert_not_called()
+
     def test_run_web_auto_allocates_port(self, tmp_path: Path) -> None:
         """Web mode reserves a port via ``runtime.reserve_port`` when none is given."""
         from unittest.mock import MagicMock as _Mock

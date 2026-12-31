@@ -1049,6 +1049,22 @@ class TestVaultTokenInjection:
         assert "TEROK_VAULT_TLS_PORT" not in result.env
         assert "CODEX_CA_CERTIFICATE" not in result.env
 
+    @pytest.mark.parametrize(
+        ("transport", "api_host"),
+        [("socket", "localhost:9419"), ("direct", "host.containers.internal:18731")],
+    )
+    def test_gitlab_client_gets_host_and_protocol(
+        self, workspace, envs_dir, roster, tmp_path, transport, api_host
+    ):
+        """glab takes no base URL: it needs the vault's host and plain HTTP apart."""
+        cfg = dataclasses.replace(_make_vault_db(tmp_path, "gitlab"), token_broker_port=18731)
+        spec = _spec(workspace, envs_dir, credential_scope="proj", vault_transport=transport)
+        with patch("terok_executor.integrations.sandbox.SandboxConfig", return_value=cfg):
+            result = assemble_container_env(spec, roster, caller_manages_vault=False)
+
+        assert result.env["API_PROTOCOL"] == "http"
+        assert result.env["GITLAB_API_HOST"] == api_host
+
     def test_vault_injects_ssh_signer_token(self, workspace, envs_dir, roster, tmp_path):
         """SSH signer token injected when scope has valid keys in ssh-keys.json."""
         cfg = dataclasses.replace(_make_vault_db_with_ssh_keys(tmp_path), ssh_signer_port=18732)

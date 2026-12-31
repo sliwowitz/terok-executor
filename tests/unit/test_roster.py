@@ -993,6 +993,35 @@ class TestStrictValidation:
             with pytest.raises(ValueError, match="broken.*invalid roster YAML"):
                 load_roster()
 
+    @pytest.mark.parametrize(
+        ("provider", "message"),
+        [
+            ("nosuch", "binds provider 'nosuch', which has no"),
+            ("anthropic", "'anthropic' is bound by more than one agent"),
+        ],
+    )
+    def test_agent_must_bind_a_free_provider(
+        self, tmp_path: Path, provider: str, message: str
+    ) -> None:
+        """One provider is one vault route, so it must exist and have one owner."""
+        (tmp_path / "zeta.yaml").write_text(
+            f"kind: native\nlabel: Zeta\nbinary: zeta\nprovider:\n  default: {provider}\n"
+        )
+        with (
+            patch("terok_executor.roster.loader._user_agents_dir", return_value=tmp_path),
+            pytest.raises(ValueError, match=message),
+        ):
+            load_roster()
+
+    def test_bad_provider_yaml_is_named(self, tmp_path: Path) -> None:
+        """A user's provider file with an unknown field aborts the load with its name."""
+        (tmp_path / "mine.yaml").write_text("upstraem: https://api.example.org\n")  # typo
+        with (
+            patch("terok_executor.roster.loader.providers_config_dir", return_value=tmp_path),
+            pytest.raises(ValueError, match="'mine': invalid provider YAML"),
+        ):
+            load_roster()
+
     @pytest.mark.parametrize("name", sorted(_load_bundled_agents()))
     def test_every_bundled_yaml_validates(self, name: str) -> None:
         """Every shipped YAML must pass strict validation — guards against

@@ -145,6 +145,30 @@ class TestCaptureCredentials:
 
         refresh_routes.assert_called_once_with(None)
 
+    def test_failed_mount_update_is_only_a_warning(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """The credential is stored already, so the login still counts."""
+        cred = {"claudeAiOauth": {"accessToken": "sk-test-123"}}
+        (tmp_path / ".credentials.json").write_text(json.dumps(cred))
+        with (
+            patch("terok_executor.integrations.sandbox.SandboxConfig") as mock_cfg_cls,
+            patch("terok_executor.credentials.auth._refresh_vault_routes") as refresh_routes,
+            patch.dict(
+                "terok_executor.credentials.auth._OAUTH_MOUNT_WRITERS",
+                {"claude": MagicMock(side_effect=OSError("disk full"))},
+            ),
+        ):
+            mock_cfg_cls.return_value.open_credential_db = lambda **_kw: CredentialDB(
+                tmp_path / "proxy" / "credentials.db", passphrase=TEST_VAULT_PASSPHRASE
+            )
+            _capture_credentials("claude", tmp_path, "default", mounts_base=tmp_path / "mounts")
+
+        output = capsys.readouterr()
+        assert "could not reconcile claude mount: disk full" in output.err
+        assert "Stored credentials for claude" in output.out
+        refresh_routes.assert_called_once()
+
     def test_route_failure_does_not_report_oauth_success(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
