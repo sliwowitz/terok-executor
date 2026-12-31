@@ -53,7 +53,7 @@ def acp_socket_is_live(path: Path) -> bool:
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
             probe.settimeout(0.2)
-            probe.connect(str(path))
+            probe.connect(str(path))  # NOSONAR(S8703) - local AF_UNIX path; no network request
     except OSError:
         return False
     return True

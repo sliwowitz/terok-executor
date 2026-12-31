@@ -6,7 +6,9 @@
 from __future__ import annotations
 
 import base64
+import errno
 import json
+import os
 import tempfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -23,6 +25,7 @@ from terok_executor.credentials.auth import (
     _codex_oauth_mount_writer,
     _refresh_vault_routes,
     _write_claude_credentials_file,
+    exposed_logins,
     load_auth_providers,
     store_api_key,
     write_login_state,
@@ -140,7 +143,31 @@ class TestCaptureCredentials:
             )
             _capture_credentials("claude", tmp_path, "default")
 
-        refresh_routes.assert_called_once_with()
+        refresh_routes.assert_called_once_with(None)
+
+    def test_failed_mount_update_is_only_a_warning(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """The credential is stored already, so the login still counts."""
+        cred = {"claudeAiOauth": {"accessToken": "sk-test-123"}}
+        (tmp_path / ".credentials.json").write_text(json.dumps(cred))
+        with (
+            patch("terok_executor.integrations.sandbox.SandboxConfig") as mock_cfg_cls,
+            patch("terok_executor.credentials.auth._refresh_vault_routes") as refresh_routes,
+            patch.dict(
+                "terok_executor.credentials.auth._OAUTH_MOUNT_WRITERS",
+                {"claude": MagicMock(side_effect=OSError("disk full"))},
+            ),
+        ):
+            mock_cfg_cls.return_value.open_credential_db = lambda **_kw: CredentialDB(
+                tmp_path / "proxy" / "credentials.db", passphrase=TEST_VAULT_PASSPHRASE
+            )
+            _capture_credentials("claude", tmp_path, "default", mounts_base=tmp_path / "mounts")
+
+        output = capsys.readouterr()
+        assert "could not reconcile claude mount: disk full" in output.err
+        assert "Stored credentials for claude" in output.out
+        refresh_routes.assert_called_once()
 
     def test_route_failure_does_not_report_oauth_success(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
@@ -320,6 +347,93 @@ class TestWriteLoginState:
         state.write_text(content)
         write_login_state(AgentRoster.shared(), {"anthropic": self._CLAUDE}, tmp_path)
         assert state.read_text() == content
+
+
+class TestExposedLogins:
+    """A listing names an exposed login exactly when the folder holds a bearer."""
+
+    _BOTH = frozenset({"claude", "codex"})
+    _CLAUDE_LOGIN = '{"claudeAiOauth": {"accessToken": "real", "refreshToken": "real-r"}}'
+    _CODEX_LOGIN = '{"tokens": {"access_token": "real", "refresh_token": "real-r"}}'
+
+    @staticmethod
+    def _hold(mounts: Path, agent: str, content: str) -> Path:
+        """Put *content* where *agent* keeps its login under *mounts*."""
+        name = {"claude": ".credentials.json", "codex": "auth.json"}[agent]
+        login = mounts / f"_{agent}-config" / name
+        login.parent.mkdir(parents=True, exist_ok=True)
+        login.write_text(content)
+        return login
+
+    def test_names_the_agents_that_hold_a_login(self, tmp_path: Path) -> None:
+        """Each agent is read from its own folder with its own file format."""
+        self._hold(tmp_path, "claude", self._CLAUDE_LOGIN)
+        assert exposed_logins(AgentRoster.shared(), tmp_path, self._BOTH) == {"claude"}
+        self._hold(tmp_path, "codex", self._CODEX_LOGIN)
+        assert exposed_logins(AgentRoster.shared(), tmp_path, self._BOTH) == self._BOTH
+
+    def test_asks_only_about_the_given_entries(self, tmp_path: Path) -> None:
+        """A login of an agent that was not asked about is not reported."""
+        self._hold(tmp_path, "claude", self._CLAUDE_LOGIN)
+        self._hold(tmp_path, "codex", self._CODEX_LOGIN)
+        assert exposed_logins(AgentRoster.shared(), tmp_path, frozenset({"codex"})) == {"codex"}
+        assert exposed_logins(AgentRoster.shared(), tmp_path, frozenset({"no-such"})) == frozenset()
+
+    @pytest.mark.parametrize(
+        "content",
+        [
+            pytest.param("{}", id="logged-out"),
+            pytest.param('{"mcpOAuth": {"server": {"accessToken": "mcp"}}}', id="other-state-only"),
+            pytest.param('{"claudeAiOauth": {"accessToken": ""}}', id="empty-bearer"),
+            pytest.param('{"claudeAiOauth": null}', id="null-block"),
+            pytest.param(
+                '{"claudeAiOauth": {"accessToken": "real", "refreshToken": null}}', id="drift"
+            ),
+            pytest.param('{"claudeAiOauth": ', id="half-written"),
+            pytest.param("", id="empty-file"),
+        ],
+    )
+    def test_a_file_without_a_bearer_is_no_login(self, tmp_path: Path, content: str) -> None:
+        """A file is not a login by being there: the agent cannot authenticate with it."""
+        self._hold(tmp_path, "claude", content)
+        assert exposed_logins(AgentRoster.shared(), tmp_path, self._BOTH) == frozenset()
+
+    def test_a_folder_without_a_file_holds_no_login(self, tmp_path: Path) -> None:
+        """Neither a missing file nor a missing folder is an error."""
+        (tmp_path / "_claude-config").mkdir()
+        assert exposed_logins(AgentRoster.shared(), tmp_path, self._BOTH) == frozenset()
+
+    def test_the_marker_of_a_vault_login_is_no_login(self, tmp_path: Path) -> None:
+        """The file terok writes for a login the vault holds carries no bearer of its own."""
+        stored = {"anthropic": {"type": "oauth", "access_token": "secret-a"}}
+        stored["openai"] = {"type": "oauth", "access_token": "secret-b", "account_id": "a"}
+        written = write_login_state(AgentRoster.shared(), stored, tmp_path)
+        assert {path.name for path in written} == {".credentials.json", "auth.json"}
+        assert exposed_logins(AgentRoster.shared(), tmp_path, self._BOTH) == frozenset()
+
+    def test_an_unsafe_file_is_named_and_is_no_login(self, tmp_path: Path, capsys) -> None:
+        """A linked login file is refused, and the listing still answers for the rest."""
+        target = tmp_path / "elsewhere.json"
+        target.write_text(self._CLAUDE_LOGIN)
+        (tmp_path / "_claude-config").mkdir()
+        (tmp_path / "_claude-config" / ".credentials.json").symlink_to(target)
+        self._hold(tmp_path, "codex", self._CODEX_LOGIN)
+        assert exposed_logins(AgentRoster.shared(), tmp_path, self._BOTH) == {"codex"}
+        assert "no usable login for 'claude'" in capsys.readouterr().err
+
+    def test_a_refused_read_is_no_login_and_the_reason_is_named(
+        self, tmp_path: Path, capsys
+    ) -> None:
+        """A login file that the host user may not read is told apart from a missing one."""
+        login = self._hold(tmp_path, "claude", self._CLAUDE_LOGIN)
+        denied = os.strerror(errno.EACCES)
+
+        def refuse_the_login(path: Path, **_limits: int) -> str:
+            raise PermissionError(errno.EACCES, denied) if path == login else FileNotFoundError
+
+        with patch("terok_executor.credentials.vendor_files.read_untrusted_text", refuse_the_login):
+            assert exposed_logins(AgentRoster.shared(), tmp_path, self._BOTH) == frozenset()
+        assert capsys.readouterr().err == f"Warning [credentials]: cannot read {login}: {denied}\n"
 
 
 class TestWriteClaudeCredentialsFile:
@@ -924,7 +1038,7 @@ class TestCaptureWithExposeToken:
                 "claude", tmp_path, "default", mounts_base=mounts, expose_token=True
             )
 
-        refresh_routes.assert_called_once_with()
+        refresh_routes.assert_called_once_with(None)
         db = CredentialDB(db_path, passphrase=TEST_VAULT_PASSPHRASE)
         stored = db.load_credential("default", "claude")
         db.close()

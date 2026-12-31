@@ -21,6 +21,7 @@ import pytest
 
 import terok_executor.resources.scripts as _scripts_pkg
 from terok_executor import CLAUDE_OAUTH_UNROUTED_ENV, CLAUDE_OAUTH_UNROUTED_ON
+from terok_executor.provider.wrappers import EXPOSED_LOGINS_ENV
 from tests.constants import CONTAINER_AGENTS_MANIFEST_PATH
 
 # Container-side base URLs the env builder would emit; only the protocol
@@ -274,6 +275,25 @@ class TestAgentRollup:
         assert manifest == plain
         assert _pair(manifest, "claude", "anthropic")["ready"] is True
         assert self._rollup(manifest, "claude")["usable"] is True
+
+    def test_an_agent_on_its_own_login_is_usable_without_a_provider(
+        self, generator: ModuleType
+    ) -> None:
+        """Its wrapper starts it without a handle, so the banner must not dim it.
+
+        The login is the agent's alone: no provider is authenticated by it,
+        and an agent that the host does not name still needs a provider.
+        """
+        env = {EXPOSED_LOGINS_ENV: "claude"}
+        manifest = generator.build_manifest(set(AGENT_FACTS), AGENT_FACTS, AGENT_UNIVERSE, env)
+        claude = self._rollup(manifest, "claude")
+        assert (claude["usable"], claude["reason"]) == (True, "")
+        assert manifest["pairs"] == []
+        assert self._rollup(manifest, "codex")["reason"] == "needs an openai-responses provider"
+
+    def test_the_script_reads_the_variable_that_the_host_sets(self, generator: ModuleType) -> None:
+        """The image carries the script, so it cannot import the name from the package."""
+        assert generator.EXPOSED_LOGINS_ENV == EXPOSED_LOGINS_ENV
 
     def test_agent_without_protocol_is_always_usable(self, generator: ModuleType) -> None:
         """A pure frontend (toad: no protocol) has nothing to assess → bright."""

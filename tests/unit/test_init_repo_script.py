@@ -71,7 +71,7 @@ def _commit_all(path: Path, message: str) -> None:
     )
 
 
-@pytest.fixture()
+@pytest.fixture
 def script_env(tmp_path: Path) -> dict[str, str]:
     """Minimal env the script needs: scratch HOME + stubbed ensure-bridges.sh."""
     home = tmp_path / "home"

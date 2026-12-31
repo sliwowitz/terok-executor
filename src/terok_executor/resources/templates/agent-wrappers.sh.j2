@@ -7,6 +7,10 @@
   Context:
     agents      list of per-agent context dicts (see _wrapper_context)
     shortcuts   list of curated-provider alias dicts (see _shortcut_context)
+
+  Globals:
+    exposed_logins_env   name of the variable that lists the agents on an
+                         exposed login (see EXPOSED_LOGINS_ENV)
 -#}
 {%- macro generic_wrapper(c) -%}
 {{ c.binary }}() {
@@ -66,10 +70,13 @@
     # container's startup snapshot.  Without it {{ c.binary }} would launch
     # against an empty credential and die with an opaque parse error; the same
     # snapshot backs the `hilfe` / `providers` readiness views, so this never
-    # refuses an invocation those would call ready.
+    # refuses an invocation those would call ready.  An exposed login is
+    # {{ c.binary }}'s own: with no provider selected, it needs no handle.
     local _eff="${_provider:-{{ c.default_provider }}}"
     local _handle="TEROK_PROVIDER_${_eff^^}_BASE_{{ c.provider_protocol_var }}"
-    if [ -z "${!_handle:-}" ]; then
+    local _own_login=""
+    [ -z "$_provider" ] && _terok_login_exposed {{ c.name | shquote }} && _own_login=1
+    if [ -z "${!_handle:-}" ] && [ -z "$_own_login" ]; then
         echo "terok: {{ c.name }} has no authenticated {{ c.provider_protocol }} provider ('${_eff}')." >&2
         echo "  Authenticate one on the host:  terok auth {{ c.name }}" >&2
         echo "  Ready pairs in this container: providers" >&2
@@ -252,7 +259,11 @@
 # selection routes claude through the vault whatever the flag says.
 # A non-empty $1 says the caller honours --provider: claude() passes
 # "selectable"; the ACP launcher, which honours no selection, passes nothing.
+# An exposed login passes without a handle.  The login is Claude's own file,
+# the firewall leaves the provider's hosts open to Claude, and Claude asks for
+# a login itself when the file holds none.
 _terok_claude_ready() {
+    _terok_login_exposed {{ c.name | shquote }} && return 0
     local _eff={{ c.default_provider | shquote }}
     local _handle="TEROK_PROVIDER_${_eff^^}_BASE_{{ c.provider_protocol_var }}"
     if [ -z "${!_handle:-}" ]; then
@@ -459,6 +470,20 @@ _terok_resume_hint() {
         "${_name} exited with status ${_rc}." \
         "If the session no longer exists, start a new session:  ${_name} --terok-new-session" \
         "To run ${_name} without terok, use:  command ${_name}" >&2
+}
+
+# Whether agent $1 runs on an exposed login in this task.  An exposed login is
+# the agent's own: the real credential file is in the agent's folder, the task
+# mounts that folder writable, and the agent renews the login there.  Every
+# task that mounts the folder reads the same file, so a login made in another
+# task, or on the host, serves this one at once.  The startup snapshot of
+# provider handles cannot show that, so the agent is not held to it.
+_terok_login_exposed() {
+    local _exposed={{ exposed_logins_env | shquote }}
+    case ",${!_exposed:-}," in
+        *",$1,"*) return 0 ;;
+    esac
+    return 1
 }
 
 # Idempotently mark a container path as trusted in Vibe.

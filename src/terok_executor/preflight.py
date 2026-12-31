@@ -44,6 +44,10 @@ class CheckResult:
     message: str
 
 
+# Names of the checks that report from more than one branch.
+_SANDBOX_SERVICES = "sandbox services"
+_SSH_KEY = "ssh key"
+
 #: Readiness message for the shield kill-switch — the hooks are installed,
 #: the operator opted out, and every container gets an unrestricted network.
 SHIELD_DISABLED_MESSAGE = "shield disabled by operator (containers have unrestricted network)"
@@ -229,7 +233,7 @@ class Preflight:
                 capture_output=True,
                 timeout=10,
             )
-        except (subprocess.TimeoutExpired, FileNotFoundError, OSError) as exc:
+        except (OSError, subprocess.TimeoutExpired) as exc:
             return CheckResult("podman", False, f"found but not responding: {exc}")
         if result.returncode != 0:
             detail = (result.stderr or b"").decode(errors="ignore").strip() or "non-zero exit"
@@ -280,10 +284,10 @@ class Preflight:
         # shows the unrestricted network; only a genuinely missing/broken
         # environment fails the check.
         if health == "disabled":
-            return CheckResult("sandbox services", True, SHIELD_DISABLED_MESSAGE)
+            return CheckResult(_SANDBOX_SERVICES, True, SHIELD_DISABLED_MESSAGE)
         if health != "ok":
-            return CheckResult("sandbox services", False, "missing: shield hooks")
-        return CheckResult("sandbox services", True, "shield ready")
+            return CheckResult(_SANDBOX_SERVICES, False, "missing: shield hooks")
+        return CheckResult(_SANDBOX_SERVICES, True, "shield ready")
 
     def check_images(self) -> CheckResult:
         """Check whether L0+L1 container images exist."""
@@ -298,7 +302,7 @@ class Preflight:
             )
             if result.returncode == 0:
                 return CheckResult("container images", True, "ready")
-        except (subprocess.TimeoutExpired, FileNotFoundError, OSError):
+        except (OSError, subprocess.TimeoutExpired):
             pass
         return CheckResult("container images", False, "not built")
 
@@ -330,14 +334,14 @@ class Preflight:
         try:
             db = SandboxConfig().open_credential_db()
         except Exception:  # noqa: BLE001
-            return CheckResult("ssh key", False, "credential database unavailable")
+            return CheckResult(_SSH_KEY, False, "credential database unavailable")
         try:
             keys = db.list_ssh_keys_for_scope(scope)
         finally:
             db.close()
         if keys:
-            return CheckResult("ssh key", True, f"{len(keys)} key(s) registered for '{scope}'")
-        return CheckResult("ssh key", False, f"none registered for '{scope}'")
+            return CheckResult(_SSH_KEY, True, f"{len(keys)} key(s) registered for '{scope}'")
+        return CheckResult(_SSH_KEY, False, f"none registered for '{scope}'")
 
     def check_shield(self) -> CheckResult:  # noqa: PLR6301
         """Check whether shield OCI hooks are installed (informational)."""
@@ -384,7 +388,7 @@ def _fix_sandbox_services() -> bool:
 
     try:
         ensure_sandbox_ready()
-    except (SystemExit, Exception) as exc:  # noqa: BLE001
+    except (SystemExit, Exception) as exc:  # noqa: BLE001  # NOSONAR(S5754) - setup exits on failure
         print(f"  sandbox setup failed: {exc}", file=sys.stderr)
         return False
     return True
@@ -451,7 +455,7 @@ def _fix_credentials(
             image=lambda: ImageBuilder(base_image, family=family).ensure_default_l1(),
             credential_set=credential_set,
         )
-    except SystemExit:
+    except SystemExit:  # NOSONAR(S5754) - a cancelled login exits; the caller reports it
         return False
 
     write_vault_config(provider, credential_set=credential_set)

@@ -185,7 +185,8 @@ class TestScanLeakedCredentials:
         roster = AgentRoster.shared()
         auth = roster.auth_providers.get("claude")
         route = roster.vault_routes.get("anthropic")
-        assert auth is not None and route is not None
+        assert auth is not None
+        assert route is not None
 
         cred_dir = tmp_path / auth.host_dir_name
         cred_dir.mkdir()

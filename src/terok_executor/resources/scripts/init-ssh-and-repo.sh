@@ -97,15 +97,13 @@ fi
 # Env-var-based agents (Vibe, OpenCode, Copilot) are handled by
 # task_runners.py injecting env vars into the container.
 # Codex has no env var or managed config — it uses CLI flags via the wrapper.
-if [[ "${TEROK_UNRESTRICTED:-}" == "1" ]]; then
+if [[ "${TEROK_UNRESTRICTED:-}" == "1" && -d /etc/claude-code ]]; then
   # Claude: managed-settings.json has highest precedence, per-container.  A
   # directory granted here needs no trust prompt, unlike one passed with
   # --add-dir, so the whole container is the agent's without asking.  A
   # restricted task grants no directory beyond the one Claude starts in.
-  if [[ -d /etc/claude-code ]]; then
-    printf '{"permissions":{"defaultMode":"bypassPermissions","additionalDirectories":["/"]}}\n' \
-      > /etc/claude-code/managed-settings.json
-  fi
+  printf '{"permissions":{"defaultMode":"bypassPermissions","additionalDirectories":["/"]}}\n' \
+    > /etc/claude-code/managed-settings.json
 fi
 
 # Socat bridges: SSH signer, vault, gate.  Delegates to ensure-bridges.sh, the
@@ -237,9 +235,10 @@ configure_remote() {
 }
 
 require_remote() {
-  [[ -n "$2" ]] || return 0
-  if ! configure_remote "$1" "$2" 2>/dev/null; then
-    echo ">> ERROR: cannot verify $1 fetch and push destinations; check Git configuration and includes" >&2
+  local name="$1" url="$2"
+  [[ -n "${url}" ]] || return 0
+  if ! configure_remote "${name}" "${url}" 2>/dev/null; then
+    echo ">> ERROR: cannot verify ${name} fetch and push destinations; check Git configuration and includes" >&2
     return 1
   fi
 }

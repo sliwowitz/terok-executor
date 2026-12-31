@@ -341,11 +341,9 @@ class Agent:
 
         # --- Timeout ---
         cfg_timeout = resolve_agent_value("timeout", config, self.name)
-        timeout = (
-            overrides.timeout
-            if overrides.timeout is not None
-            else (int(cfg_timeout) if cfg_timeout is not None else 1800)
-        )
+        timeout = overrides.timeout
+        if timeout is None:
+            timeout = int(cfg_timeout) if cfg_timeout is not None else 1800
 
         # --- Instructions ---
         # Claude receives instructions via --append-system-prompt in the wrapper.
@@ -427,13 +425,9 @@ class Agent:
         ``terok-executor.sh`` are applied.  The wrapper parses ``--terok-timeout``
         to wrap the actual invocation with ``timeout``.
         """
-        parts = ["init-ssh-and-repo.sh &&"]
-
-        # Call the wrapper function (sourced via bash -l from profile.d);
-        # it handles git identity env vars and session resume args.
-        parts.append(self.binary)
-        parts.append("--terok-timeout")
-        parts.append(str(int(timeout)))
+        # The binary's name calls the wrapper function (sourced via bash -l from
+        # profile.d); it handles git identity env vars and session resume args.
+        parts = ["init-ssh-and-repo.sh &&", self.binary, "--terok-timeout", str(int(timeout))]
 
         # Subcommand (e.g. "exec" for codex, "run" for opencode)
         if self.headless_subcommand:
@@ -444,12 +438,10 @@ class Agent:
 
         # Model
         if model and self.model_flag:
-            parts.append(self.model_flag)
-            parts.append(shlex.quote(model))
+            parts += [self.model_flag, shlex.quote(model)]
 
         # Output format
-        for flag in self.output_format_flags:
-            parts.append(flag)
+        parts += self.output_format_flags
 
         # Verbose
         if self.verbose_flag:

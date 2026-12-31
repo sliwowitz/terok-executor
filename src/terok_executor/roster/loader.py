@@ -201,26 +201,31 @@ class AgentRoster:
         includes = {t for t in selection if not t.startswith("-")}
         excludes = {t[1:] for t in selection if t.startswith("-")}
 
-        referenced = (includes | excludes) - {"all"}
+        self._require_installable((includes | excludes) - {"all"})
+        seed = set(self._installs) if "all" in includes or not includes else includes
+        return tuple(sorted(self._with_dependencies(seed) - excludes))
+
+    def _require_installable(self, names: set[str]) -> None:
+        """Raise ``ValueError`` when *names* holds a provider-only or an unknown name."""
         runtime_endpoints = {
             name
             for name, provider in self._providers.items()
             if provider.serves and name not in self._installs
         }
-        endpoint_only = referenced & runtime_endpoints
+        endpoint_only = names & runtime_endpoints
         if endpoint_only:
             raise ValueError(
                 f"These names are providers, not installable agents: "
                 f"{sorted(endpoint_only)!r}. Add 'opencode' or 'pi' to image.agents. "
                 "Then select a provider with --provider <name>."
             )
-        unknown = referenced - set(self._installs)
+        unknown = names - set(self._installs)
         if unknown:
             avail = ", ".join(sorted(self._installs))
             raise ValueError(f"Unknown roster entries: {sorted(unknown)!r}. Available: {avail}")
 
-        seed = set(self._installs) if "all" in includes or not includes else includes
-
+    def _with_dependencies(self, seed: set[str]) -> set[str]:
+        """Expand *seed* transitively via ``depends_on``."""
         resolved: set[str] = set()
         stack = list(seed)
         while stack:
@@ -228,18 +233,14 @@ class AgentRoster:
             if name in resolved:
                 continue
             resolved.add(name)
-            spec = self._installs.get(name)
-            if spec is None:
-                continue
-            for dep in spec.depends_on:
+            for dep in self._installs[name].depends_on:
                 if dep not in self._installs:
                     raise ValueError(
                         f"Agent {name!r} declares depends_on {dep!r}, "
                         f"which has no install: section in the roster"
                     )
-                if dep not in resolved:
-                    stack.append(dep)
-        return tuple(sorted(resolved - excludes))
+                stack.append(dep)
+        return resolved
 
     @property
     def mounts(self) -> tuple[MountDef, ...]:
@@ -261,7 +262,7 @@ class AgentRoster:
 
     def for_image(self, labels: Mapping[str, str]) -> AgentRoster:
         """Select an image's storage layout before preparing its mounts."""
-        return replace(
+        return replace(  # NOSONAR(S5886) - replace() returns the type of self
             self, _image_generations=image_generations(labels, self._storage_generations)
         )
 
@@ -620,83 +621,54 @@ def load_roster() -> AgentRoster:
 
     # Deep-merge user overrides on top of bundled definitions
     for name, user_data in _load_user_agents().items():
-        if name in raw:
-            raw[name] = deep_merge(raw[name], user_data)
-        else:
-            raw[name] = user_data
+        raw[name] = deep_merge(raw[name], user_data) if name in raw else user_data
 
     providers = _load_providers(reserved_names=frozenset(raw))
-
-    agents: dict[str, Agent] = {}
-    auth_providers: dict[str, AuthProvider] = {}
-    vault_routes: dict[str, VaultRoute] = {}
-    sidecar_specs: dict[str, SidecarSpec] = {}
-    installs: dict[str, InstallSpec] = {}
-    helps: dict[str, HelpSpec] = {}
-    agent_names: list[str] = []
-    all_names: list[str] = []
-    web_ingress_names: set[str] = set()
-    storage_generations: dict[str, int] = {}
-
-    # Collect mounts from all entries — deduplicate by host_dir
-    seen_mounts: dict[str, MountDef] = {}
-
-    def collect_mount(mount: MountDef) -> None:
-        """A versioned store has a single owner even when installed alongside other agents."""
-        previous = seen_mounts.setdefault(mount.host_dir, mount)
-        owners = {previous.storage_owner, mount.storage_owner}
-        if len(owners) > 1 and any(storage_generations.get(owner, 0) for owner in owners):
-            raise ValueError(
-                f"Versioned mount {mount.host_dir!r} has multiple owners: {sorted(owners)}"
-            )
-
+    assembly = _RosterAssembly(providers)
     for name, data in sorted(raw.items()):
         try:
             spec = RawAgentYaml.model_validate(data)
         except ValidationError as exc:
             raise ValueError(f"Agent {name!r}: invalid roster YAML\n{exc}") from exc
+        assembly.add_entry(name, spec)
 
-        storage_generations[name] = spec.storage_generation
-        label = spec.resolve_label(name)
-        is_agent_kind = spec.kind not in ("tool", "frontend", "infra")
+    # Agents first: a provider that no agent binds gets its own delivery.
+    for name, provider in providers.items():
+        assembly.add_provider(name, provider)
+    return assembly.roster()
+
+
+# ── Assembly ──────────────────────────────────────────────────────────────
+
+
+@dataclass
+class _RosterAssembly:
+    """Collects validated entries into the tables of an [`AgentRoster`][terok_executor.roster.loader.AgentRoster]."""
+
+    providers: dict[str, Provider]
+    agents: dict[str, Agent] = field(default_factory=dict)
+    auth_providers: dict[str, AuthProvider] = field(default_factory=dict)
+    vault_routes: dict[str, VaultRoute] = field(default_factory=dict)
+    sidecar_specs: dict[str, SidecarSpec] = field(default_factory=dict)
+    installs: dict[str, InstallSpec] = field(default_factory=dict)
+    helps: dict[str, HelpSpec] = field(default_factory=dict)
+    mounts: dict[str, MountDef] = field(default_factory=dict)
+    storage_generations: dict[str, int] = field(default_factory=dict)
+    all_names: list[str] = field(default_factory=list)
+    web_ingress: set[str] = field(default_factory=set)
+
+    def add_entry(self, name: str, spec: RawAgentYaml) -> None:
+        """Take in one agent, tool, frontend, or infrastructure entry."""
+        self.storage_generations[name] = spec.storage_generation
 
         if spec.kind not in ("frontend", "infra"):
-            all_names.append(name)
-        if is_agent_kind:
-            agent_names.append(name)
-            agents[name] = spec.to_agent(name)
+            self.all_names.append(name)
+        if spec.kind not in ("tool", "frontend", "infra"):
+            self.agents[name] = spec.to_agent(name)
 
-        credential_file = spec.provider.credential_file if spec.provider else ""
-        credential_file_writable = bool(spec.provider and spec.provider.credential_file_writable)
-
-        # Agents capture credentials only through an explicit ``auth:`` block;
-        # the harness-driven providers' API-key capture is synthesized from
-        # their OpenCode config in the provider loop below.
-        auth_prov: AuthProvider | None = (
-            spec.auth.to_dataclass(name=name, label=label) if spec.auth is not None else None
-        )
-
-        if auth_prov is not None:
-            # Stamp the provider the captured credential is keyed under (claude →
-            # anthropic), so the auth layer can resolve it without importing the
-            # roster.  Falls back to the entry's own name when unbound.
-            if spec.provider is not None and spec.provider.default:
-                auth_prov = replace(auth_prov, credential_provider=spec.provider.default)
-            auth_providers[name] = auth_prov
-            collect_mount(
-                MountDef(
-                    host_dir=auth_prov.host_dir_name,
-                    storage_owner=name,
-                    container_path=auth_prov.container_mount,
-                    label=f"{auth_prov.label} config",
-                    credential_file=credential_file,
-                    provider=name,
-                    writable=credential_file_writable,
-                )
-            )
-
+        self._add_auth(name, spec)
         for m in spec.mounts:
-            collect_mount(
+            self._add_mount(
                 MountDef(
                     host_dir=m.host_dir,
                     storage_owner=name,
@@ -704,83 +676,135 @@ def load_roster() -> AgentRoster:
                     label=m.label or name,
                 )
             )
-
         if spec.provider is not None and spec.provider.default:
-            pname = spec.provider.default
-            prov = providers.get(pname)
-            if prov is None:
-                raise ValueError(
-                    f"Agent {name!r} binds provider {pname!r}, which has no "
-                    f"resources/providers/{pname}.yaml"
-                )
-            if pname in vault_routes:
-                raise ValueError(
-                    f"Provider {pname!r} is bound by more than one agent (second: {name!r}); "
-                    f"a provider maps to exactly one vault route"
-                )
-            vault_routes[pname] = _vault_route_from_binding(pname, prov, spec.provider)
+            self._bind_provider(name, spec.provider.default, spec.provider)
 
         if spec.sidecar is not None:
-            sidecar_specs[name] = spec.sidecar.to_dataclass(default_name=name)
-
+            self.sidecar_specs[name] = spec.sidecar.to_dataclass(default_name=name)
         if spec.install is not None:
-            installs[name] = spec.install.to_dataclass()
-
+            self.installs[name] = spec.install.to_dataclass()
         if spec.help is not None:
-            helps[name] = spec.help.to_dataclass()
-
+            self.helps[name] = spec.help.to_dataclass()
         if spec.web_ingress:
-            web_ingress_names.add(name)
+            self.web_ingress.add(name)
 
-    # LLM endpoints without an agent binding still need credential delivery.
-    # New provider-neutral entries opt in through ``serves`` + API-key auth;
-    # legacy curated providers remain eligible through their ``opencode`` block.
-    # Install/help are independent decorations for the curated one-word aliases.
-    for pname, provider in providers.items():
-        oc = provider.opencode_config
+    def add_provider(self, name: str, provider: Provider) -> None:
+        """Take in one provider, after every agent had the chance to bind it.
+
+        LLM endpoints without an agent binding still need credential delivery.
+        New provider-neutral entries opt in through ``serves`` + API-key auth;
+        legacy curated providers remain eligible through their ``opencode`` block.
+        Install/help are independent decorations for the curated one-word aliases.
+        """
         unbound_api_endpoint = (
-            pname not in vault_routes
+            name not in self.vault_routes
             and bool(provider.serves)
             and provider.api_key_auth is not None
         )
-        delivers_to_harness = oc is not None or unbound_api_endpoint
-        if delivers_to_harness:
-            if pname not in vault_routes:
-                vault_routes[pname] = _harness_provider_route(provider)
-            if pname not in auth_providers:
-                auth_prov = replace(_harness_provider_auth(provider), credential_provider=pname)
-                auth_providers[pname] = auth_prov
-                collect_mount(
-                    MountDef(
-                        host_dir=auth_prov.host_dir_name,
-                        storage_owner=pname,
-                        container_path=auth_prov.container_mount,
-                        label=f"{auth_prov.label} config",
-                        credential_file=_PROVIDER_CREDENTIAL_FILE,
-                        provider=pname,
-                    )
-                )
-            if pname not in all_names:
-                all_names.append(pname)
-        if provider.install_spec is not None and pname not in installs:
-            installs[pname] = provider.install_spec
-            storage_generations[pname] = 0
-        if provider.help_spec is not None and pname not in helps:
-            helps[pname] = provider.help_spec
+        if provider.opencode_config is not None or unbound_api_endpoint:
+            self._deliver_to_harness(name, provider)
+        if provider.install_spec is not None and name not in self.installs:
+            self.installs[name] = provider.install_spec
+            self.storage_generations[name] = 0
+        if provider.help_spec is not None and name not in self.helps:
+            self.helps[name] = provider.help_spec
 
-    return AgentRoster(
-        _agents=agents,
-        _providers=providers,
-        _auth_providers=auth_providers,
-        _vault_routes=vault_routes,
-        _sidecar_specs=sidecar_specs,
-        _installs=installs,
-        _helps=helps,
-        _mounts=tuple(seen_mounts.values()),
-        _storage_generations=storage_generations,
-        _agent_names=tuple(agent_names),
-        _all_names=tuple(all_names),
-        _web_ingress=frozenset(web_ingress_names),
+    def roster(self) -> AgentRoster:
+        """Return the assembled roster."""
+        return AgentRoster(
+            _agents=self.agents,
+            _providers=self.providers,
+            _auth_providers=self.auth_providers,
+            _vault_routes=self.vault_routes,
+            _sidecar_specs=self.sidecar_specs,
+            _installs=self.installs,
+            _helps=self.helps,
+            _mounts=tuple(self.mounts.values()),
+            _storage_generations=self.storage_generations,
+            _agent_names=tuple(self.agents),
+            _all_names=tuple(self.all_names),
+            _web_ingress=frozenset(self.web_ingress),
+        )
+
+    def _add_auth(self, name: str, spec: RawAgentYaml) -> None:
+        """Register the entry's credential capture and the mount that holds the credential.
+
+        Agents capture credentials only through an explicit ``auth:`` block;
+        the harness-driven providers' API-key capture is synthesized from
+        their OpenCode config in ``_deliver_to_harness``.
+        """
+        if spec.auth is None:
+            return
+        auth = spec.auth.to_dataclass(name=name, label=spec.resolve_label(name))
+        binding = spec.provider
+        # Stamp the provider the captured credential is keyed under (claude →
+        # anthropic), so the auth layer can resolve it without importing the
+        # roster.  Falls back to the entry's own name when unbound.
+        if binding is not None and binding.default:
+            auth = replace(auth, credential_provider=binding.default)
+        self.auth_providers[name] = auth
+        self._add_mount(
+            _auth_mount(
+                name,
+                auth,
+                credential_file=binding.credential_file if binding else "",
+                writable=bool(binding and binding.credential_file_writable),
+            )
+        )
+
+    def _bind_provider(self, name: str, pname: str, binding: RawProviderBinding) -> None:
+        """Route the entry's requests to provider *pname*."""
+        provider = self.providers.get(pname)
+        if provider is None:
+            raise ValueError(
+                f"Agent {name!r} binds provider {pname!r}, which has no "
+                f"resources/providers/{pname}.yaml"
+            )
+        if pname in self.vault_routes:
+            raise ValueError(
+                f"Provider {pname!r} is bound by more than one agent (second: {name!r}); "
+                f"a provider maps to exactly one vault route"
+            )
+        self.vault_routes[pname] = _vault_route_from_binding(pname, provider, binding)
+
+    def _deliver_to_harness(self, name: str, provider: Provider) -> None:
+        """Make the provider selectable from OpenCode and Pi, filling only what no agent set."""
+        if name not in self.vault_routes:
+            self.vault_routes[name] = _harness_provider_route(provider)
+        if name not in self.auth_providers:
+            self.auth_providers[name] = replace(
+                _harness_provider_auth(provider), credential_provider=name
+            )
+            self._add_mount(
+                _auth_mount(
+                    name, self.auth_providers[name], credential_file=_PROVIDER_CREDENTIAL_FILE
+                )
+            )
+        if name not in self.all_names:
+            self.all_names.append(name)
+
+    def _add_mount(self, mount: MountDef) -> None:
+        """Keep one mount per host directory; a versioned store has a single owner."""
+        previous = self.mounts.setdefault(mount.host_dir, mount)
+        owners = {previous.storage_owner, mount.storage_owner}
+        if len(owners) > 1 and any(self.storage_generations.get(owner, 0) for owner in owners):
+            raise ValueError(
+                f"Versioned mount {mount.host_dir!r} has multiple owners: {sorted(owners)}"
+            )
+
+
+def _auth_mount(
+    name: str, auth: AuthProvider, *, credential_file: str, writable: bool = False
+) -> MountDef:
+    """Return the shared mount that holds the credential *auth* captures."""
+    return MountDef(
+        host_dir=auth.host_dir_name,
+        storage_owner=name,
+        container_path=auth.container_mount,
+        label=f"{auth.label} config",
+        credential_file=credential_file,
+        provider=name,
+        writable=writable,
     )
 
 
@@ -839,6 +863,27 @@ def _load_providers(*, reserved_names: frozenset[str] = frozenset()) -> dict[str
     [`RawProvider`][terok_executor.roster.schema.RawProvider]. Thus, an invalid
     field causes an error instead of a silent default.
     """
+    providers: dict[str, Provider] = {}
+    for name, data in sorted(_merge_provider_layers(reserved_names).items()):
+        if _PROVIDER_NAME_PATTERN.fullmatch(name) is None:
+            raise ValueError(
+                f"Provider {name!r} has an invalid name. The YAML file name, without "
+                "'.yaml', must match '[a-z0-9]+'. Use only lowercase ASCII letters "
+                "and digits."
+            )
+        try:
+            spec = RawProvider.model_validate(data)
+        except ValidationError as exc:
+            raise ValueError(f"Provider {name!r}: invalid provider YAML\n{exc}") from exc
+        providers[name] = spec.to_dataclass(name=name)
+    return providers
+
+
+def _merge_provider_layers(reserved_names: frozenset[str]) -> dict[str, dict]:
+    """Merge the user provider files over the bundled ones, without validation.
+
+    A new user provider must not take a name from *reserved_names*.
+    """
     raw = _load_raw_yaml_dir(
         importlib.resources.files("terok_executor.resources.providers"),
         label="providers",
@@ -858,21 +903,7 @@ def _load_providers(*, reserved_names: frozenset[str] = frozenset()) -> dict[str
                     "Rename the provider YAML file."
                 )
             raw[name] = deep_merge(raw[name], user_data) if name in raw else user_data
-
-    providers: dict[str, Provider] = {}
-    for name, data in sorted(raw.items()):
-        if _PROVIDER_NAME_PATTERN.fullmatch(name) is None:
-            raise ValueError(
-                f"Provider {name!r} has an invalid name. The YAML file name, without "
-                "'.yaml', must match '[a-z0-9]+'. Use only lowercase ASCII letters "
-                "and digits."
-            )
-        try:
-            spec = RawProvider.model_validate(data)
-        except ValidationError as exc:
-            raise ValueError(f"Provider {name!r}: invalid provider YAML\n{exc}") from exc
-        providers[name] = spec.to_dataclass(name=name)
-    return providers
+    return raw
 
 
 def _provider_route_entry(provider: Provider) -> VaultRouteEntry:

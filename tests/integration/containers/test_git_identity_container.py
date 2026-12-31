@@ -164,16 +164,13 @@ class TestGitIdentityContainer:
         result = _bash(container, script, env={"TEROK_GIT_AUTHORSHIP": mode})
         assert result.returncode == 0
 
-        an, ae, cn, ce = result.stdout.strip().split("|")
-        expected = EXPECTED_IDENTITY[mode]
-        assert (an, ae, cn, ce) == expected, f"mode={mode}: got {(an, ae, cn, ce)}"
+        identity = tuple(result.stdout.strip().split("|"))
+        assert identity == EXPECTED_IDENTITY[mode], f"mode={mode}: got {identity}"
 
     # -- Actual git commit identity --
 
     @pytest.mark.parametrize("mode", ["agent-human", "human-agent", "agent", "human"])
     def test_git_commit_identity(self, container: str, mode: str) -> None:
         """``git log`` shows the correct author/committer for each authorship mode."""
-        log_line = _git_commit_and_log(container, mode)
-        an, ae, cn, ce = log_line.split("|")
-        expected = EXPECTED_IDENTITY[mode]
-        assert (an, ae, cn, ce) == expected, f"mode={mode}: got {(an, ae, cn, ce)}"
+        identity = tuple(_git_commit_and_log(container, mode).split("|"))
+        assert identity == EXPECTED_IDENTITY[mode], f"mode={mode}: got {identity}"

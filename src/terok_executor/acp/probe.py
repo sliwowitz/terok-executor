@@ -51,7 +51,7 @@ async def probe_agent_models(
     *,
     agent_id: str,
     wrapper_argv: list[str],
-    timeout: float = DEFAULT_PROBE_TIMEOUT_SEC,
+    timeout: float = DEFAULT_PROBE_TIMEOUT_SEC,  # NOSONAR(S7483) - a timeout ends as ProbeError
     cwd: str = "/workspace",
 ) -> tuple[str, ...]:
     """Drive the minimal ACP handshake against ``terok-{agent_id}-acp``.
@@ -69,13 +69,15 @@ async def probe_agent_models(
     """
     command, *args = wrapper_argv
     try:
-        async with asyncio.timeout(timeout):
-            async with spawn_agent_process(_ProbeClient(), command, *args) as (client, _proc):
-                await client.initialize(
-                    protocol_version=PROTOCOL_VERSION,
-                    client_capabilities=ClientCapabilities(),
-                )
-                resp = await client.new_session(cwd=cwd, mcp_servers=[])
+        async with (
+            asyncio.timeout(timeout),
+            spawn_agent_process(_ProbeClient(), command, *args) as (client, _proc),
+        ):
+            await client.initialize(
+                protocol_version=PROTOCOL_VERSION,
+                client_capabilities=ClientCapabilities(),
+            )
+            resp = await client.new_session(cwd=cwd, mcp_servers=[])
     except TimeoutError as exc:
         _logger.warning("ACP probe for agent %r timed out after %.1fs", agent_id, timeout)
         raise ProbeError(f"probe timed out for agent {agent_id!r}") from exc

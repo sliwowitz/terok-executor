@@ -21,9 +21,9 @@ import posixpath
 import shlex
 import sys
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
-from typing import IO, TYPE_CHECKING, cast
+from typing import IO, TYPE_CHECKING, Any, Literal, cast
 
 from terok_util import require_host_tool, require_setup, sanitize_log_text
 
@@ -40,6 +40,7 @@ from terok_executor.roster.types import EgressProjection
 from terok_executor.sandbox import check_setup
 from terok_executor.task_files import (
     CONTAINER_AGENT_INPUTS,
+    CONTAINER_SHARED_DIR,
     agent_input_dir,
     require_image_input_protocol,
 )
@@ -57,6 +58,8 @@ if TYPE_CHECKING:
         Sandbox,
     )
     from terok_executor.roster.loader import AgentRoster
+
+    from .env import ContainerEnvResult
 
 _logger = logging.getLogger(__name__)
 
@@ -82,6 +85,45 @@ class WorkspaceProvision:
     source_dir: Path | None
     """Local directory the code came from, when the repo was a path —
     kept for repo-level instructions discovery."""
+
+
+@dataclass(frozen=True, kw_only=True)
+class _RunRequest:
+    """What one ``run_*`` call asks for; each mode sets the options it knows."""
+
+    mode: Literal["headless", "interactive", "web", "tool"]
+    agent: str
+    """The agent, or the tool in ``tool`` mode."""
+    repo: str | None
+    prompt: str | None = None
+    branch: str | None = None
+    model: str | None = None
+    timeout: int = 1800
+    gate: bool = True
+    name: str | None = None
+    follow: bool = False
+    port: int | None = None
+    public_url: str | None = None
+    unrestricted: bool = True
+    gpus: bool | str | Sequence[str] | None = None
+    memory: str | None = None
+    cpus: str | None = None
+    caps: Sequence[str] | None = None
+    workspace: Path | None = None
+    ephemeral: bool = False
+    hooks: LifecycleHooks | None = None
+    tool_args: tuple[str, ...] = ()
+    human_name: str | None = None
+    human_email: str | None = None
+    authorship: str | None = None
+    shared_dir: Path | None = None
+    shared_mount: str = CONTAINER_SHARED_DIR
+    timezone: str | None = None
+    project_id: str = ""
+    supervisor_task_id: str = ""
+    """The orchestrator's task id for the sidecar; the run's own id is generated."""
+    dossier_path: Path | str | None = None
+    allow_debugger: bool = False
 
 
 class AgentRunner:
@@ -170,7 +212,7 @@ class AgentRunner:
     # ------------------------------------------------------------------
 
     def run_headless(
-        self,
+        self,  # NOSONAR(S107) - public API; one keyword per launch option
         agent: str,
         repo: str | None,
         *,
@@ -193,7 +235,7 @@ class AgentRunner:
         human_email: str | None = None,
         authorship: str | None = None,
         shared_dir: Path | None = None,
-        shared_mount: str = "/shared",
+        shared_mount: str = CONTAINER_SHARED_DIR,
         timezone: str | None = None,
         project_id: str = "",
         task_id: str = "",
@@ -222,38 +264,40 @@ class AgentRunner:
         [`launch_prepared`][terok_executor.container.runner.AgentRunner.launch_prepared].
         """
         return self._run(
-            agent=agent,
-            repo=repo,
-            prompt=prompt,
-            branch=branch,
-            model=model,
-            timeout=timeout,
-            gate=gate,
-            name=name,
-            follow=follow,
-            mode="headless",
-            unrestricted=unrestricted,
-            gpus=gpus,
-            memory=memory,
-            cpus=cpus,
-            caps=caps,
-            workspace=workspace,
-            ephemeral=ephemeral,
-            hooks=hooks,
-            human_name=human_name,
-            human_email=human_email,
-            authorship=authorship,
-            shared_dir=shared_dir,
-            shared_mount=shared_mount,
-            timezone=timezone,
-            project_id=project_id,
-            supervisor_task_id=task_id,
-            dossier_path=dossier_path,
-            allow_debugger=allow_debugger,
+            _RunRequest(
+                agent=agent,
+                repo=repo,
+                prompt=prompt,
+                branch=branch,
+                model=model,
+                timeout=timeout,
+                gate=gate,
+                name=name,
+                follow=follow,
+                mode="headless",
+                unrestricted=unrestricted,
+                gpus=gpus,
+                memory=memory,
+                cpus=cpus,
+                caps=caps,
+                workspace=workspace,
+                ephemeral=ephemeral,
+                hooks=hooks,
+                human_name=human_name,
+                human_email=human_email,
+                authorship=authorship,
+                shared_dir=shared_dir,
+                shared_mount=shared_mount,
+                timezone=timezone,
+                project_id=project_id,
+                supervisor_task_id=task_id,
+                dossier_path=dossier_path,
+                allow_debugger=allow_debugger,
+            )
         )
 
     def run_interactive(
-        self,
+        self,  # NOSONAR(S107) - public API; one keyword per launch option
         agent: str,
         repo: str | None,
         *,
@@ -272,7 +316,7 @@ class AgentRunner:
         human_email: str | None = None,
         authorship: str | None = None,
         shared_dir: Path | None = None,
-        shared_mount: str = "/shared",
+        shared_mount: str = CONTAINER_SHARED_DIR,
         timezone: str | None = None,
         project_id: str = "",
         task_id: str = "",
@@ -287,34 +331,36 @@ class AgentRunner:
         for the *project_id* / *task_id* / *dossier_path* semantics.
         """
         return self._run(
-            agent=agent,
-            repo=repo,
-            branch=branch,
-            gate=gate,
-            name=name,
-            mode="interactive",
-            unrestricted=unrestricted,
-            gpus=gpus,
-            memory=memory,
-            cpus=cpus,
-            caps=caps,
-            workspace=workspace,
-            ephemeral=ephemeral,
-            hooks=hooks,
-            human_name=human_name,
-            human_email=human_email,
-            authorship=authorship,
-            shared_dir=shared_dir,
-            shared_mount=shared_mount,
-            timezone=timezone,
-            project_id=project_id,
-            supervisor_task_id=task_id,
-            dossier_path=dossier_path,
-            allow_debugger=allow_debugger,
+            _RunRequest(
+                agent=agent,
+                repo=repo,
+                branch=branch,
+                gate=gate,
+                name=name,
+                mode="interactive",
+                unrestricted=unrestricted,
+                gpus=gpus,
+                memory=memory,
+                cpus=cpus,
+                caps=caps,
+                workspace=workspace,
+                ephemeral=ephemeral,
+                hooks=hooks,
+                human_name=human_name,
+                human_email=human_email,
+                authorship=authorship,
+                shared_dir=shared_dir,
+                shared_mount=shared_mount,
+                timezone=timezone,
+                project_id=project_id,
+                supervisor_task_id=task_id,
+                dossier_path=dossier_path,
+                allow_debugger=allow_debugger,
+            )
         )
 
     def run_web(
-        self,
+        self,  # NOSONAR(S107) - public API; one keyword per launch option
         repo: str | None,
         *,
         port: int | None = None,
@@ -334,7 +380,7 @@ class AgentRunner:
         human_email: str | None = None,
         authorship: str | None = None,
         shared_dir: Path | None = None,
-        shared_mount: str = "/shared",
+        shared_mount: str = CONTAINER_SHARED_DIR,
         timezone: str | None = None,
         project_id: str = "",
         task_id: str = "",
@@ -349,36 +395,38 @@ class AgentRunner:
         for the *project_id* / *task_id* / *dossier_path* semantics.
         """
         return self._run(
-            agent="claude",  # toad uses claude as default
-            repo=repo,
-            branch=branch,
-            gate=gate,
-            name=name,
-            mode="web",
-            port=port,
-            public_url=public_url,
-            unrestricted=unrestricted,
-            gpus=gpus,
-            memory=memory,
-            cpus=cpus,
-            caps=caps,
-            workspace=workspace,
-            ephemeral=ephemeral,
-            hooks=hooks,
-            human_name=human_name,
-            human_email=human_email,
-            authorship=authorship,
-            shared_dir=shared_dir,
-            shared_mount=shared_mount,
-            timezone=timezone,
-            project_id=project_id,
-            supervisor_task_id=task_id,
-            dossier_path=dossier_path,
-            allow_debugger=allow_debugger,
+            _RunRequest(
+                agent="claude",  # toad uses claude as default
+                repo=repo,
+                branch=branch,
+                gate=gate,
+                name=name,
+                mode="web",
+                port=port,
+                public_url=public_url,
+                unrestricted=unrestricted,
+                gpus=gpus,
+                memory=memory,
+                cpus=cpus,
+                caps=caps,
+                workspace=workspace,
+                ephemeral=ephemeral,
+                hooks=hooks,
+                human_name=human_name,
+                human_email=human_email,
+                authorship=authorship,
+                shared_dir=shared_dir,
+                shared_mount=shared_mount,
+                timezone=timezone,
+                project_id=project_id,
+                supervisor_task_id=task_id,
+                dossier_path=dossier_path,
+                allow_debugger=allow_debugger,
+            )
         )
 
     def run_tool(
-        self,
+        self,  # NOSONAR(S107) - public API; one keyword per launch option
         tool: str,
         repo: str | None,
         *,
@@ -407,26 +455,28 @@ class AgentRunner:
         semantics.
         """
         return self._run(
-            agent=tool,
-            repo=repo,
-            mode="tool",
-            gate=gate,
-            name=name,
-            follow=follow,
-            timeout=timeout,
-            tool_args=tool_args,
-            branch=branch,
-            workspace=workspace,
-            ephemeral=ephemeral,
-            timezone=timezone,
-            project_id=project_id,
-            supervisor_task_id=task_id,
-            dossier_path=dossier_path,
-            allow_debugger=allow_debugger,
+            _RunRequest(
+                agent=tool,
+                repo=repo,
+                mode="tool",
+                gate=gate,
+                name=name,
+                follow=follow,
+                timeout=timeout,
+                tool_args=tool_args,
+                branch=branch,
+                workspace=workspace,
+                ephemeral=ephemeral,
+                timezone=timezone,
+                project_id=project_id,
+                supervisor_task_id=task_id,
+                dossier_path=dossier_path,
+                allow_debugger=allow_debugger,
+            )
         )
 
     def launch_prepared(
-        self,
+        self,  # NOSONAR(S107) - public API; one keyword per launch option
         *,
         env: dict[str, str],
         volumes: list[VolumeSpec],
@@ -570,7 +620,6 @@ class AgentRunner:
                 lacks the input protocol, or requested GPU support is unavailable.
         """
         from terok_executor.integrations.sandbox import (
-            CONTAINER_GATE_SOCKET,
             CONTAINER_RUNTIME_DIR,
             GpuConfigError,
             RunSpec,
@@ -610,9 +659,7 @@ class AgentRunner:
         if per_container is None:
             per_container = allocate_per_container_resources(cfg, name)
 
-        env = dict(env)
         volumes = list(volumes)
-        gate_active = "TEROK_GATE_TOKEN" in env
         if cfg.services_mode == "socket":
             # The read-only runtime-tree mount exposes later-bound service
             # sockets while preventing the agent from replacing socket inodes
@@ -627,38 +674,11 @@ class AgentRunner:
                 )
             )
 
-        # TCP-mode env vars carry the per-container port, not the
-        # host-singleton ``cfg.token_broker_port`` — the launch flow
-        # routes through the per-container ports only.
-        if cfg.services_mode == "tcp":
-            env.pop("TEROK_VAULT_SOCKET", None)
-            env.pop("TEROK_SSH_SIGNER_SOCKET", None)
-            env.pop("TEROK_GATE_SOCKET", None)
-            if per_container.token_broker_port is not None:
-                env["TEROK_TOKEN_BROKER_PORT"] = str(per_container.token_broker_port)
-            else:
-                env.pop("TEROK_TOKEN_BROKER_PORT", None)
-            if per_container.ssh_signer_port is not None:
-                env["TEROK_SSH_SIGNER_PORT"] = str(per_container.ssh_signer_port)
-            else:
-                env.pop("TEROK_SSH_SIGNER_PORT", None)
-            if gate_active and per_container.gate_port is not None:
-                env["TEROK_GATE_PORT"] = str(per_container.gate_port)
-            else:
-                env.pop("TEROK_GATE_PORT", None)
-        else:
-            env.pop("TEROK_TOKEN_BROKER_PORT", None)
-            env.pop("TEROK_SSH_SIGNER_PORT", None)
-            env.pop("TEROK_GATE_PORT", None)
-            if gate_active:
-                env["TEROK_GATE_SOCKET"] = CONTAINER_GATE_SOCKET
-            else:
-                env.pop("TEROK_GATE_SOCKET", None)
-
-        # The gate is wired only when the prepared env carries a token
-        # (set by ``_setup_gate`` / the orchestrator).  Its sidecar fields
-        # below follow the same predicate as the mutually exclusive
-        # socket/port bridge variables above.
+        env = _service_env(env, cfg.services_mode, per_container)
+        # The sidecar's gate fields follow the same predicate as the mutually
+        # exclusive socket/port bridge variables: a token in the prepared env.
+        gate_token = env.get("TEROK_GATE_TOKEN")
+        gate_port = per_container.gate_port if gate_token is not None else None
 
         # Write the per-container supervisor sidecar before podman run.
         # The terok-sandbox OCI hook installed by ``terok-sandbox setup``
@@ -675,9 +695,9 @@ class AgentRunner:
             task_id=task_id,
             dossier_path=dossier_path,
             broker_context=broker_context,
-            gate_base_path=str(cfg.gate_base_path) if gate_active else None,
-            gate_token=env["TEROK_GATE_TOKEN"] if gate_active else None,
-            gate_port=per_container.gate_port if gate_active else None,
+            gate_base_path=str(cfg.gate_base_path) if gate_token is not None else None,
+            gate_token=gate_token,
+            gate_port=gate_port,
             allow_debugger=allow_debugger,
         )
         # Fail closed: a missing sidecar means the supervisor OCI hook
@@ -698,11 +718,7 @@ class AgentRunner:
 
         loopback_ports = tuple(
             p
-            for p in (
-                per_container.gate_port if gate_active else None,
-                per_container.token_broker_port,
-                per_container.ssh_signer_port,
-            )
+            for p in (gate_port, per_container.token_broker_port, per_container.ssh_signer_port)
             if p is not None
         )
 
@@ -856,7 +872,7 @@ class AgentRunner:
                     timeout=timeout,
                     check=False,
                 )
-        except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
+        except (OSError, subprocess.TimeoutExpired):
             dest.unlink(missing_ok=True)
             return False
 
@@ -915,53 +931,15 @@ class AgentRunner:
     # Internal orchestrator (all public entry points delegate here)
     # ------------------------------------------------------------------
 
-    def _run(
-        self,
-        *,
-        agent: str,
-        repo: str | None,
-        mode: str,
-        prompt: str | None = None,
-        branch: str | None = None,
-        model: str | None = None,
-        timeout: int = 1800,
-        gate: bool = True,
-        name: str | None = None,
-        follow: bool = False,
-        port: int | None = None,
-        public_url: str | None = None,
-        unrestricted: bool = True,
-        gpus: bool | str | Sequence[str] | None = None,
-        memory: str | None = None,
-        cpus: str | None = None,
-        caps: Sequence[str] | None = None,
-        workspace: Path | None = None,
-        ephemeral: bool = False,
-        hooks: LifecycleHooks | None = None,
-        tool_args: tuple[str, ...] = (),
-        human_name: str | None = None,
-        human_email: str | None = None,
-        authorship: str | None = None,
-        shared_dir: Path | None = None,
-        shared_mount: str = "/shared",
-        timezone: str | None = None,
-        project_id: str = "",
-        supervisor_task_id: str = "",
-        dossier_path: Path | str | None = None,
-        allow_debugger: bool = False,
-    ) -> str:
+    def _run(self, request: _RunRequest) -> str:
         """Unified launch flow for all modes (headless, interactive, web, tool)."""
         from terok_executor.integrations.sandbox import allocate_per_container_resources
-        from terok_executor.paths import mounts_dir
-
-        from .env import ContainerEnvSpec, assemble_container_env
 
         self._require_host_setup()
-        if mode == "web" and port is None:
+        if request.mode == "web" and request.port is None:
             with self.runtime.reserve_port() as reservation:
-                port = reservation.port
-        run_roster = self._roster_for_run()
-        is_tool = mode == "tool"
+                request = replace(request, port=reservation.port)
+        roster = self._roster_for_run()
         task_id = _generate_task_id()
 
         # Resolve the container name and allocate the per-container socket
@@ -973,25 +951,13 @@ class AgentRunner:
         # the routing env on the host-singleton ``cfg`` port while the
         # supervisor bound a different one, colliding across concurrent
         # containers in TCP mode (CWE-284).
-        cname = name or f"terok-executor-{task_id}"
+        cname = request.name or f"terok-executor-{task_id}"
         per_container = allocate_per_container_resources(self.sandbox.config, cname)
 
-        # Ensure images — sidecar L1 for tools, agent L1 for everything else
-        if is_tool:
-            sidecar_spec = run_roster.get_sidecar_spec(agent)
-            image_tag = self._ensure_sidecar_image(sidecar_spec.tool_name)
-        else:
-            image = self.runtime.image(self._ensure_images())
-            try:
-                observed = require_image_input_protocol(image)
-                run_roster = run_roster.for_image(observed.labels)
-            except (RuntimeError, ValueError) as exc:
-                raise BuildError(str(exc)) from exc
-            # A concurrent rebuild must not switch binaries after we select storage.
-            image_tag = observed.id
-            agent_spec = run_roster.get_agent(agent)
-
-        provision = self._provision_workspace(workspace=workspace, repo=repo, gate=gate)
+        image, roster = self._select_image(request, roster)
+        provision = self._provision_workspace(
+            workspace=request.workspace, repo=request.repo, gate=request.gate
+        )
 
         # Per-container host state (shield state, staged agent config) —
         # derived from the name so ``rm`` can find it without a registry.
@@ -1000,170 +966,46 @@ class AgentRunner:
         task_dir = container_state_dir(cname)
         task_dir.mkdir(parents=True, exist_ok=True)
 
-        mounts_base = mounts_dir()
-
-        broker_context = BrokerContext("standalone", task_id, "default")
-        if is_tool:
-            # Sidecar tools: minimal env, no shared mounts, real API key
-            env: dict[str, str] = {
-                "TASK_ID": task_id,
-                "REPO_ROOT": "/workspace",
-            }
-            if tz := timezone or detect_host_timezone():
-                env["TZ"] = tz
-            if branch:
-                env["GIT_BRANCH"] = branch
-            env.update(self._direct_credential_env(agent, roster=run_roster))
-            if provision.code_repo:
-                env["CODE_REPO"] = provision.code_repo
-                env["TEROK_INITIAL_CLONE"] = "1"
-            if provision.gate_token is not None:
-                # The launch path wires this into the supervisor sidecar.
-                env["TEROK_GATE_TOKEN"] = provision.gate_token
-
-            volumes: list[VolumeSpec] = []
-            if provision.host_dir is not None:
-                volumes.append(
-                    VolumeSpec(provision.host_dir, "/workspace", sharing=Sharing.PRIVATE)
-                )
-            # Sidecar tools carry the real API key directly (no vault relay), so
-            # their provider host must stay reachable — no generated deny tier.
-            egress = EgressProjection()
+        if request.mode == "tool":
+            prepared = self._tool_env(request, roster, provision, task_id)
         else:
-            # Agent modes: full env assembly via canonical builder
-            agent_config_dir = self._prepare_agent_config(
-                task_dir,
-                agent,
-                roster=run_roster,
-                prompt=prompt,
-                mounts_base=mounts_base,
-                project_root=provision.source_dir or provision.host_dir,
-                has_shared_dir=shared_dir is not None,
+            prepared = self._agent_env(
+                request, roster, provision, task_id, task_dir=task_dir, per_container=per_container
             )
-
-            spec_kwargs: dict = {
-                "task_id": task_id,
-                "agent_name": agent,
-                "workspace_host_path": provision.host_dir,
-                "code_repo": provision.code_repo,
-                "initial_clone": bool(provision.code_repo),
-                "branch": branch,
-                "unrestricted": unrestricted,
-                "agent_config_dir": agent_config_dir,
-                "envs_dir": mounts_base,
-                "timezone": timezone,
-                "vault_transport": (
-                    "socket" if self.sandbox.config.services_mode == "socket" else "direct"
-                ),
-            }
-            if human_name:
-                spec_kwargs["human_name"] = human_name
-            if human_email:
-                spec_kwargs["human_email"] = human_email
-            if authorship:
-                spec_kwargs["authorship"] = authorship
-            if shared_dir:
-                if not shared_mount.startswith("/") or ":" in shared_mount:
-                    raise SystemExit(
-                        f"--shared-mount must be an absolute path without ':', got: {shared_mount!r}"
-                    )
-                if shared_dir.is_file():
-                    raise SystemExit(f"--shared-dir exists as a file: {shared_dir}")
-                spec_kwargs["shared_dir"] = shared_dir
-                spec_kwargs["shared_mount"] = shared_mount
-
-            result = assemble_container_env(
-                ContainerEnvSpec(**spec_kwargs),
-                run_roster,
-                per_container=per_container,
-            )
-            env = dict(result.env)
-            broker_context = result.broker_context
-            egress = result.egress
-            if provision.gate_token is not None:
-                # The launch path wires this into the supervisor sidecar.
-                env["TEROK_GATE_TOKEN"] = provision.gate_token
-            volumes = list(result.volumes)
-
-        # Build command based on mode
-        extra_args: list[str] = []
-        if mode == "tool":
-            tool_cmd = f"init-ssh-and-repo.sh && {shlex.quote(agent)}"
-            if tool_args:
-                tool_cmd += " " + " ".join(shlex.quote(a) for a in tool_args)
-            command = ["bash", "-lc", tool_cmd]
-        elif mode == "headless":
-            cmd_str = agent_spec.build_headless_command(timeout=timeout, model=model)
-            command = ["bash", "-lc", cmd_str]
-        elif mode == "interactive":
-            command = [
-                "bash",
-                "-lc",
-                "init-ssh-and-repo.sh && echo __CLI_READY__ && tail -f /dev/null",
-            ]
-        elif mode == "web":
-            toad_cmd = "init-ssh-and-repo.sh && toad --serve -H 0.0.0.0 -p 8080"
-            if public_url:
-                toad_cmd += f" --public-url {shlex.quote(public_url)}"
-            toad_cmd += " /workspace"
-            command = ["bash", "-lc", toad_cmd]
-            extra_args += ["-p", f"127.0.0.1:{port}:8080"]
-        else:
-            raise ValueError(f"Unknown mode: {mode}")
+        env = dict(prepared.env)
+        if provision.gate_token is not None:
+            # The launch path wires this into the supervisor sidecar.
+            env["TEROK_GATE_TOKEN"] = provision.gate_token
 
         # Launch — pass the SAME per_container allocated above so the
         # supervisor binds the exact ports the vault-routing env vars
         # point at (no second allocation).
-        cname = self.launch_prepared(
+        self.launch_prepared(
             env=env,
-            volumes=volumes,
-            image=image_tag,
-            command=command,
+            volumes=list(prepared.volumes),
+            image=image,
+            command=_container_command(request, roster),
             name=cname,
             task_dir=task_dir,
-            broker_context=broker_context,
-            gpus=gpus,
-            memory=memory,
-            cpus=cpus,
-            caps=caps,
-            ephemeral=ephemeral,
-            unrestricted=unrestricted,
-            extra_args=extra_args or None,
-            hooks=hooks,
-            project_id=project_id,
-            task_id=supervisor_task_id,
-            dossier_path=dossier_path,
-            allow_debugger=allow_debugger,
+            broker_context=prepared.broker_context,
+            gpus=request.gpus,
+            memory=request.memory,
+            cpus=request.cpus,
+            caps=request.caps,
+            ephemeral=request.ephemeral,
+            unrestricted=request.unrestricted,
+            extra_args=(
+                ["-p", f"127.0.0.1:{request.port}:8080"] if request.mode == "web" else None
+            ),
+            hooks=request.hooks,
+            project_id=request.project_id,
+            task_id=request.supervisor_task_id,
+            dossier_path=request.dossier_path,
+            allow_debugger=request.allow_debugger,
             per_container=per_container,
-            egress=egress,
+            egress=prepared.egress,
         )
-
-        # Follow output if requested
-        if follow and mode in ("headless", "tool"):
-            self._stream_headless(cname, timeout=float(timeout + 60))
-        elif mode == "interactive":
-            from terok_executor.integrations.sandbox import READY_MARKER
-
-            ready = self.sandbox.stream_logs(
-                cname,
-                timeout=120.0,
-                ready_check=lambda line: "__CLI_READY__" in line or READY_MARKER in line,
-            )
-            if ready:
-                # `login_command` is runtime-aware: PodmanContainer emits
-                # `podman exec -it …`, KrunContainer emits `ssh -tt -i …
-                # ProxyCommand=…`.  One code path serves both backends.
-                import shlex as _shlex
-
-                argv = self.runtime.container(cname).login_command(command=("bash", "-l"))
-                print(f"\nContainer ready. Login with:\n  {_shlex.join(argv)}")
-        elif mode == "web" and port:
-            from terok_executor.integrations.sandbox import READY_MARKER
-
-            self.sandbox.stream_logs(cname, timeout=120.0)
-            url = public_url or f"http://127.0.0.1:{port}"
-            print(f"\nToad available at: {url}")
-
+        self._report_launch(request, cname)
         return cname
 
     # ------------------------------------------------------------------
@@ -1183,6 +1025,26 @@ class AgentRunner:
         from terok_executor.roster import AgentRoster as _Roster
 
         return _Roster.load()
+
+    def _select_image(self, request: _RunRequest, roster: AgentRoster) -> tuple[str, AgentRoster]:
+        """Ensure the run's image exists; return it with the roster that fits its storage.
+
+        Tools run in their sidecar L1, everything else in the agent L1.
+        """
+        if request.mode == "tool":
+            tool_name = roster.get_sidecar_spec(request.agent).tool_name
+            return self._ensure_sidecar_image(tool_name), roster
+
+        image = self.runtime.image(self._ensure_images())
+        try:
+            observed = require_image_input_protocol(image)
+            roster = roster.for_image(observed.labels)
+        except (RuntimeError, ValueError) as exc:
+            raise BuildError(str(exc)) from exc
+        # Refuse an unknown agent before the run leaves anything on the host.
+        roster.get_agent(request.agent)
+        # A concurrent rebuild must not switch binaries after we select storage.
+        return observed.id, roster
 
     def _ensure_images(self) -> str:
         """Ensure L0+L1 images exist, return L1 tag."""
@@ -1289,6 +1151,38 @@ class AgentRunner:
         token = self.sandbox.mint_gate_token()
         return self.sandbox.gate_url(gate_path, token), token
 
+    def _tool_env(
+        self,
+        request: _RunRequest,
+        roster: AgentRoster,
+        provision: WorkspaceProvision,
+        task_id: str,
+    ) -> ContainerEnvResult:
+        """Assemble a sidecar tool's launch: minimal env, no shared mounts, real API key."""
+        from .env import ContainerEnvResult
+
+        env = {"TASK_ID": task_id, "REPO_ROOT": "/workspace"}
+        if tz := request.timezone or detect_host_timezone():
+            env["TZ"] = tz
+        if request.branch:
+            env["GIT_BRANCH"] = request.branch
+        env.update(self._direct_credential_env(request.agent, roster=roster))
+        if provision.code_repo:
+            env["CODE_REPO"] = provision.code_repo
+            env["TEROK_INITIAL_CLONE"] = "1"
+
+        volumes: tuple[VolumeSpec, ...] = ()
+        if provision.host_dir is not None:
+            volumes = (VolumeSpec(provision.host_dir, "/workspace", sharing=Sharing.PRIVATE),)
+        # Sidecar tools carry the real API key directly (no vault relay), so
+        # their provider host must stay reachable — no generated deny tier.
+        return ContainerEnvResult(
+            env=env,
+            volumes=volumes,
+            broker_context=BrokerContext("standalone", task_id, "default"),
+            egress=_NO_EGRESS,
+        )
+
     def _direct_credential_env(
         self, tool_name: str, *, roster: AgentRoster | None = None
     ) -> dict[str, str]:
@@ -1333,6 +1227,61 @@ class AgentRunner:
             if cred.get(cred_key)
         }
 
+    def _agent_env(
+        self,
+        request: _RunRequest,
+        roster: AgentRoster,
+        provision: WorkspaceProvision,
+        task_id: str,
+        *,
+        task_dir: Path,
+        per_container: PerContainerResources,
+    ) -> ContainerEnvResult:
+        """Assemble an agent's launch through the canonical environment builder."""
+        from terok_executor.paths import mounts_dir
+
+        from .env import ContainerEnvSpec, assemble_container_env
+
+        mounts_base = mounts_dir()
+        agent_config_dir = self._prepare_agent_config(
+            task_dir,
+            request.agent,
+            roster=roster,
+            prompt=request.prompt,
+            mounts_base=mounts_base,
+            project_root=provision.source_dir or provision.host_dir,
+            has_shared_dir=request.shared_dir is not None,
+        )
+        # Options the caller left out keep the defaults of ``ContainerEnvSpec``.
+        optional: dict[str, Any] = {
+            "human_name": request.human_name,
+            "human_email": request.human_email,
+            "authorship": request.authorship,
+        }
+        if request.shared_dir:
+            _validate_shared_mount(request.shared_dir, request.shared_mount)
+            optional |= {"shared_dir": request.shared_dir, "shared_mount": request.shared_mount}
+        return assemble_container_env(
+            ContainerEnvSpec(
+                task_id=task_id,
+                agent_name=request.agent,
+                workspace_host_path=provision.host_dir,
+                code_repo=provision.code_repo,
+                initial_clone=bool(provision.code_repo),
+                branch=request.branch,
+                unrestricted=request.unrestricted,
+                agent_config_dir=agent_config_dir,
+                envs_dir=mounts_base,
+                timezone=request.timezone,
+                vault_transport=(
+                    "socket" if self.sandbox.config.services_mode == "socket" else "direct"
+                ),
+                **{option: value for option, value in optional.items() if value},
+            ),
+            roster,
+            per_container=per_container,
+        )
+
     def _prepare_agent_config(
         self,
         task_dir: Path,
@@ -1373,6 +1322,29 @@ class AgentRunner:
         )
         return prepare_agent_config_dir(spec)
 
+    def _report_launch(self, request: _RunRequest, cname: str) -> None:
+        """Follow a run to its end, or tell the operator how to reach the container."""
+        from terok_executor.integrations.sandbox import READY_MARKER
+
+        if request.follow and request.mode in ("headless", "tool"):
+            self._stream_headless(cname, timeout=float(request.timeout + 60))
+        elif request.mode == "interactive":
+            ready = self.sandbox.stream_logs(
+                cname,
+                timeout=120.0,
+                ready_check=lambda line: "__CLI_READY__" in line or READY_MARKER in line,
+            )
+            if ready:
+                # `login_command` is runtime-aware: PodmanContainer emits
+                # `podman exec -it …`, KrunContainer emits `ssh -tt -i …
+                # ProxyCommand=…`.  One code path serves both backends.
+                argv = self.runtime.container(cname).login_command(command=("bash", "-l"))
+                print(f"\nContainer ready. Login with:\n  {shlex.join(argv)}")
+        elif request.mode == "web" and request.port:
+            self.sandbox.stream_logs(cname, timeout=120.0)
+            url = request.public_url or f"http://127.0.0.1:{request.port}"
+            print(f"\nToad available at: {url}")
+
     @staticmethod
     def _stream_headless(cname: str, timeout: float) -> None:
         """Stream container logs to stdout and print exit code when done."""
@@ -1396,7 +1368,7 @@ class AgentRunner:
         except subprocess.TimeoutExpired:
             proc.terminate()
             print("Agent timed out", file=sys.stderr)
-        except (FileNotFoundError, OSError) as exc:
+        except OSError as exc:
             print(
                 f"Warning [runner]: failed to stream logs for {cname}: {type(exc).__name__}: {exc}",
                 file=sys.stderr,
@@ -1421,6 +1393,63 @@ class AgentRunner:
 
 
 # ── Module-level helpers ────────────────────────────────────────────────
+
+
+def _validate_shared_mount(shared_dir: Path, shared_mount: str) -> None:
+    """Refuse a shared directory that podman could not mount as asked."""
+    if not shared_mount.startswith("/") or ":" in shared_mount:
+        raise SystemExit(
+            f"--shared-mount must be an absolute path without ':', got: {shared_mount!r}"
+        )
+    if shared_dir.is_file():
+        raise SystemExit(f"--shared-dir exists as a file: {shared_dir}")
+
+
+def _container_command(request: _RunRequest, roster: AgentRoster) -> list[str]:
+    """Return the command that runs as PID 1 in the request's mode."""
+    match request.mode:
+        case "tool":
+            tool = shlex.join([request.agent, *request.tool_args])
+            script = f"init-ssh-and-repo.sh && {tool}"
+        case "headless":
+            script = roster.get_agent(request.agent).build_headless_command(
+                timeout=request.timeout, model=request.model
+            )
+        case "interactive":
+            script = "init-ssh-and-repo.sh && echo __CLI_READY__ && tail -f /dev/null"
+        case "web":
+            script = "init-ssh-and-repo.sh && toad --serve -H 0.0.0.0 -p 8080"
+            if request.public_url:
+                script += f" --public-url {shlex.quote(request.public_url)}"
+            script += " /workspace"
+    return ["bash", "-lc", script]
+
+
+def _service_env(
+    env: Mapping[str, str], services_mode: str, per_container: PerContainerResources
+) -> dict[str, str]:
+    """Return *env* with the service addresses of this container's transport, and no others.
+
+    TCP-mode variables carry the per-container port, not the host-singleton
+    ``cfg.token_broker_port`` — the launch flow routes through the
+    per-container ports only.  The gate is wired only when *env* carries a
+    token (set by ``_setup_gate`` / the orchestrator).
+    """
+    from terok_executor.integrations.sandbox import CONTAINER_GATE_SOCKET
+
+    gate_active = "TEROK_GATE_TOKEN" in env
+    ports = {
+        "TEROK_TOKEN_BROKER_PORT": per_container.token_broker_port,
+        "TEROK_SSH_SIGNER_PORT": per_container.ssh_signer_port,
+        "TEROK_GATE_PORT": per_container.gate_port if gate_active else None,
+    }
+    if services_mode == "tcp":
+        stale = {*ports, "TEROK_VAULT_SOCKET", "TEROK_SSH_SIGNER_SOCKET", "TEROK_GATE_SOCKET"}
+        addresses = {name: str(port) for name, port in ports.items() if port is not None}
+    else:
+        stale = {*ports, "TEROK_GATE_SOCKET"}
+        addresses = {"TEROK_GATE_SOCKET": CONTAINER_GATE_SOCKET} if gate_active else {}
+    return {name: value for name, value in env.items() if name not in stale} | addresses
 
 
 def _validate_task_input_mounts(

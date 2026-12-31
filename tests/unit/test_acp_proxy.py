@@ -262,8 +262,9 @@ class TestSessionNew:
         """v1 supports one session per connection — second call errors."""
         proxy = _new_proxy(["claude:opus-4.6"])
         asyncio.run(proxy.new_session(cwd="/x", mcp_servers=[]))
+        request = proxy.new_session(cwd="/x", mcp_servers=[])
         with pytest.raises(RequestError) as exc:
-            asyncio.run(proxy.new_session(cwd="/x", mcp_servers=[]))
+            asyncio.run(request)
         assert exc.value.code == _JSONRPC_INVALID_REQUEST
 
     def test_remembers_default_for_lazy_bind(self) -> None:
@@ -280,28 +281,26 @@ class TestSetConfigOptionPreBind:
         """Malformed ``agent:model`` short-circuits before any spawn."""
         proxy = _new_proxy(["claude:opus-4.6"])
         asyncio.run(proxy.new_session(cwd="/x", mcp_servers=[]))
+        request = proxy.set_config_option(
+            config_id="model",
+            session_id=CLIENT_SESSION_ID,
+            value="no-namespace",
+        )
         with pytest.raises(RequestError) as exc:
-            asyncio.run(
-                proxy.set_config_option(
-                    config_id="model",
-                    session_id=CLIENT_SESSION_ID,
-                    value="no-namespace",
-                )
-            )
+            asyncio.run(request)
         assert exc.value.code == _JSONRPC_INVALID_PARAMS
 
     def test_non_model_category_pre_bind_errors(self) -> None:
         """Pre-bind ``set_config_option`` for a non-model knob has no backend."""
         proxy = _new_proxy(["claude:opus-4.6"])
         asyncio.run(proxy.new_session(cwd="/x", mcp_servers=[]))
+        request = proxy.set_config_option(
+            config_id="behavior",
+            session_id=CLIENT_SESSION_ID,
+            value="strict",
+        )
         with pytest.raises(RequestError) as exc:
-            asyncio.run(
-                proxy.set_config_option(
-                    config_id="behavior",
-                    session_id=CLIENT_SESSION_ID,
-                    value="strict",
-                )
-            )
+            asyncio.run(request)
         assert exc.value.code == _JSONRPC_INVALID_REQUEST
 
 
@@ -312,8 +311,9 @@ class TestPromptLazyBindGate:
         """No probed agents → no default → prompt has nothing to bind to."""
         proxy = _new_proxy([])
         asyncio.run(proxy.new_session(cwd="/x", mcp_servers=[]))
+        request = proxy.prompt(prompt=[], session_id=CLIENT_SESSION_ID)
         with pytest.raises(RequestError) as exc:
-            asyncio.run(proxy.prompt(prompt=[], session_id=CLIENT_SESSION_ID))
+            asyncio.run(request)
         assert exc.value.code == _JSONRPC_INVALID_REQUEST
 
 
@@ -323,16 +323,18 @@ class TestSessionIdValidation:
     def test_model_pick_pre_new_session_rejected(self) -> None:
         """Picking a model before ``session/new`` errors."""
         proxy = _new_proxy(["claude:opus-4.6"])
+        request = _pick_model(proxy, "claude:opus-4.6")
         with pytest.raises(RequestError) as exc:
-            asyncio.run(_pick_model(proxy, "claude:opus-4.6"))
+            asyncio.run(request)
         assert exc.value.code == _JSONRPC_INVALID_REQUEST
 
     def test_prompt_with_unknown_session_id_rejected(self) -> None:
         """Arbitrary client-supplied session ids are rejected post-new."""
         proxy = _new_proxy(["claude:opus-4.6"])
         asyncio.run(proxy.new_session(cwd="/x", mcp_servers=[]))
+        request = proxy.prompt(prompt=[], session_id="someone-elses-session")
         with pytest.raises(RequestError) as exc:
-            asyncio.run(proxy.prompt(prompt=[], session_id="someone-elses-session"))
+            asyncio.run(request)
         assert exc.value.code == _JSONRPC_INVALID_REQUEST
 
 

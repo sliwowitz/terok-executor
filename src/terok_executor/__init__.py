@@ -87,6 +87,7 @@ if TYPE_CHECKING:
         AuthProvider as _AuthProvider,
         AuthSession as AuthSession,
         credential_provider as credential_provider,
+        exposed_logins as exposed_logins,
         load_auth_providers as load_auth_providers,
         prepare_login_session as prepare_login_session,
         store_api_key as store_api_key,
@@ -190,6 +191,7 @@ _LAZY: dict[str, str] = {
     "Authenticator": ".credentials.auth",
     "AuthSession": ".credentials.auth",
     "credential_provider": ".credentials.auth",
+    "exposed_logins": ".credentials.auth",
     "load_auth_providers": ".credentials.auth",
     "prepare_login_session": ".credentials.auth",
     "store_api_key": ".credentials.auth",
@@ -217,9 +219,7 @@ _LAZY: dict[str, str] = {
     # Runner facade
     "AgentRunner": ".container.runner",
     # Roster (agent catalog + config resolution)
-    "AgentRoster": ".roster",
-    "EgressProjection": ".roster",
-    "providers_config_dir": ".roster",
+    **dict.fromkeys(("AgentRoster", "EgressProjection", "providers_config_dir"), ".roster"),
     # Command registries
     "COMMANDS": "._tree",
     "AGENT_COMMANDS": ".commands:COMMANDS",

@@ -270,7 +270,7 @@ class ACPProxy:
 
     # ── Agent protocol (connected client → proxy) ─────────────────────
 
-    async def initialize(
+    async def initialize(  # NOSONAR(S7503) - the acp.Agent protocol is async
         self,
         protocol_version: int,
         client_capabilities: ClientCapabilities | None = None,

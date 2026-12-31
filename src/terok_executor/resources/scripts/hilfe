@@ -43,8 +43,8 @@ _terok_section() {
 
 # The agent section is rendered at runtime by `terok-agents --banner`: it reads
 # the live readiness state and dims any agent with no authenticated provider it
-# can talk to, with the reason in parentheses.  Nothing prints when no agent is
-# installed (empty output → no header).
+# can talk to and no login of its own, with the reason in parentheses.  Nothing
+# prints when no agent is installed (empty output → no header).
 _terok_executors() {
     local _list
     _list=$(terok-agents --banner 2>/dev/null) || return 0

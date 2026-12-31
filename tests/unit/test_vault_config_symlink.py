@@ -118,6 +118,7 @@ class TestApplyPatchesSymlinkSafety:
             "toml_set": {"base_url": "{{ vault_url }}/v1"},
         }
         _apply_toml_patch(config, patch, _TEST_LOCATION)
-        assert config.is_file() and not config.is_symlink()
+        assert config.is_file()
+        assert not config.is_symlink()
         text = config.read_text(encoding="utf-8")
         assert "http://vault/v1" in text

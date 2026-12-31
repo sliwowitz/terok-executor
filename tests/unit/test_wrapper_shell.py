@@ -8,8 +8,9 @@ shell *does* on the paths a container user actually hits: the ``--help``
 framing, ``--terok-new-session``, resume hints, task-local agent history
 reported by the login banner, and the provider-readiness pre-flight (which the
 Claude ACP launcher repeats), including terok's flag for a stored Claude login
-that is not routed to Claude. Every container path the template bakes in is
-re-rooted under ``tmp_path`` before sourcing.
+that is not routed to Claude and the agents that run on an exposed login. Every
+container path the template bakes in is re-rooted under ``tmp_path`` before
+sourcing.
 """
 
 from __future__ import annotations
@@ -30,7 +31,7 @@ import pytest
 from terok_executor import CLAUDE_OAUTH_UNROUTED_ENV, CLAUDE_OAUTH_UNROUTED_ON
 from terok_executor.container.env import _materialize_exposed_providers, _set_provider_handle
 from terok_executor.provider.providers import AGENTS, OPENCODE_PROVIDERS
-from terok_executor.provider.wrappers import generate_all_wrappers
+from terok_executor.provider.wrappers import EXPOSED_LOGINS_ENV, generate_all_wrappers
 from terok_executor.roster import AgentRoster
 from tests.constants import (
     CONTAINER_TEROK_DIR,
@@ -1106,6 +1107,156 @@ class TestClaudeAcpReadiness:
         assert "TEROK_PROVIDER_" not in launcher
         assert "_terok_claude_ready" in launcher
         assert f"{CONTAINER_TEROK_SHARE_DIR}/{_TASK_WRAPPERS}" in launcher
+
+
+_CODEX_HANDLE = "TEROK_PROVIDER_OPENAI_BASE_OPENAI_RESPONSES"
+"""Codex's default-provider handle, the one the harness pre-seeds."""
+
+_NO_CLAUDE_HANDLE = "claude has no authenticated anthropic-messages provider"
+_NO_CODEX_HANDLE = "codex has no authenticated openai-responses provider"
+
+
+def _exposed(*agents: str) -> dict[str, str | None]:
+    """The environment of a task whose *agents* run on an exposed login the launch did not find.
+
+    The task names the agents; no provider handle stands for a login that is
+    not there, so the handles the harness pre-seeds are withdrawn.
+    """
+    return {_CLAUDE_HANDLE: None, _CODEX_HANDLE: None, EXPOSED_LOGINS_ENV: ",".join(agents)}
+
+
+class TestExposedLogin:
+    """An agent on an exposed login starts whether or not the launch found the login.
+
+    The login is a file in the agent's own folder, and every task mounts that
+    folder writable.  A login made on the host or in another task serves a
+    running task at once, and the agent asks for one itself.  The startup
+    snapshot of provider handles says nothing about that file, so it must not
+    keep the agent from starting.
+    """
+
+    def test_claude_starts_without_a_handle(self, harness: Harness) -> None:
+        """No handle, the agent named → Claude starts and judges its login itself."""
+        harness.stub("claude")
+        result = harness.run("claude", env=_exposed("claude"))
+        assert result.returncode == 0, result.stderr
+        assert "terok:" not in result.stderr
+        assert harness.calls == ["ARGV:"]
+
+    def test_headless_launch_starts_too(self, harness: Harness) -> None:
+        """The --terok-timeout path follows the same rule."""
+        harness.stub("claude")
+        result = harness.run(
+            "claude", "--terok-timeout", "5", "-p", "do it", env=_exposed("claude")
+        )
+        assert result.returncode == 0, result.stderr
+        assert harness.calls == ["ARGV:-p do it"]
+
+    def test_acp_launcher_starts_too(self, harness: Harness) -> None:
+        """``terok-claude-acp`` borrows the same check, so ACP follows it."""
+        harness.stub("claude-agent-acp")
+        result = harness.acp("claude", "--some-flag", env=_exposed("claude"))
+        assert result.returncode == 0, result.stderr
+        assert harness.calls == ["ARGV:--some-flag"]
+
+    def test_env_builder_names_the_agent_the_check_reads(
+        self, harness: Harness, tmp_path: Path
+    ) -> None:
+        """A launch that finds no login still lets Claude start — pinned by running
+        what the env builder emits, not by spelling the variable."""
+        mounts = tmp_path / "mounts"
+        built = _materialize_exposed_providers(AgentRoster.shared(), mounts, frozenset({"claude"}))
+        assert _CLAUDE_HANDLE not in built
+        harness.stub("claude")
+        harness.stub("claude-agent-acp")
+        assert harness.run("claude", env={_CLAUDE_HANDLE: None, **built}).returncode == 0
+        assert harness.acp("claude", env={_CLAUDE_HANDLE: None, **built}).returncode == 0
+        assert harness.calls == ["ARGV:", "ARGV:"]
+
+    @pytest.mark.parametrize("named", ["", "codex", "claudette", "xclaude", "claude-acp,codex"])
+    def test_only_the_agents_own_name_counts(self, harness: Harness, named: str) -> None:
+        """Another agent's exposed login, or a name that merely contains this
+        one, leaves Claude held to its handle."""
+        harness.stub("claude")
+        harness.stub("claude-agent-acp")
+        env = {_CLAUDE_HANDLE: None, EXPOSED_LOGINS_ENV: named}
+        for result in (harness.run("claude", env=env), harness.acp("claude", env=env)):
+            assert result.returncode == 1
+            assert _NO_CLAUDE_HANDLE in result.stderr
+        assert harness.calls == []
+
+    @pytest.mark.parametrize("named", ["codex,claude", "claude,codex", "codex,claude,vibe"])
+    def test_one_of_several_names_counts(self, harness: Harness, named: str) -> None:
+        """The variable is a list: the agent is found wherever it stands in it."""
+        harness.stub("claude")
+        env = {_CLAUDE_HANDLE: None, EXPOSED_LOGINS_ENV: named}
+        assert harness.run("claude", env=env).returncode == 0
+        assert harness.calls == ["ARGV:"]
+
+    @pytest.mark.parametrize("selected_by", ["--provider", "TEROK_PROVIDER"])
+    def test_a_selection_still_needs_its_own_handle(
+        self, harness: Harness, selected_by: str
+    ) -> None:
+        """A selection routes the launch through the selected provider's handle,
+        Claude's default provider included: the login in the folder is not it."""
+        harness.stub("claude")
+        argv, selection = _select(_claude_default(), selected_by)
+        result = harness.run(*argv, env={**_exposed("claude"), **selection})
+        assert result.returncode == 1
+        assert f"claude's provider 'anthropic' (from {selected_by})" in result.stderr
+        assert harness.calls == []
+
+    def test_a_ready_selection_still_routes(self, harness: Harness) -> None:
+        """An exposed login does not pull a selected launch back onto it."""
+        harness.stub("claude")
+        routed = _authenticated("openrouter")
+        result = harness.run(
+            "claude", "--provider", "openrouter", env={**_exposed("claude"), **routed}
+        )
+        assert result.returncode == 0, result.stderr
+        assert f"ANTHROPIC_BASE_URL={EXAMPLE_PROVIDER_UPSTREAM}" in result.stdout
+        assert harness.calls == ["ARGV:"]
+
+    def test_an_unserved_selection_falls_back_to_the_login(self, harness: Harness) -> None:
+        """A task-wide provider Claude cannot speak to leaves Claude on its own
+        login, as it leaves it on an authenticated default."""
+        harness.stub("claude")
+        env = {**_exposed("claude"), "TEROK_PROVIDER": "blablador", **_authenticated("blablador")}
+        result = harness.run("claude", env=env)
+        assert result.returncode == 0, result.stderr
+        assert "using claude's default endpoint" in result.stderr
+        assert harness.calls == ["ARGV:"]
+
+    def test_codex_starts_on_its_own_login(self, harness: Harness) -> None:
+        """The rule is not Claude's alone: every agent with the pre-flight follows it."""
+        harness.stub("codex")
+        result = harness.run("codex", env=_exposed("codex"))
+        assert result.returncode == 0, result.stderr
+        assert harness.calls == ["ARGV:"]
+
+    def test_an_agent_without_an_exposed_login_is_still_refused(self, harness: Harness) -> None:
+        """Claude's exposed login says nothing about Codex's credential."""
+        harness.stub("codex")
+        result = harness.run("codex", env=_exposed("claude"))
+        assert result.returncode == 1
+        assert _NO_CODEX_HANDLE in result.stderr
+        assert "terok auth codex" in result.stderr
+        assert harness.calls == []
+
+    @pytest.mark.parametrize("selected_by", ["--provider", "TEROK_PROVIDER"])
+    def test_a_selected_provider_is_not_codexs_own_login(
+        self, harness: Harness, selected_by: str
+    ) -> None:
+        """A selection re-points Codex through its launcher at the provider's
+        handle, so it is refused without one, Codex's default provider included."""
+        harness.stub("codex")
+        harness.stub("codex-provider")
+        argv = ["codex", "--provider", "openai"] if selected_by == "--provider" else ["codex"]
+        selection = {} if selected_by == "--provider" else {"TEROK_PROVIDER": "openai"}
+        result = harness.run(*argv, env={**_exposed("codex"), **selection})
+        assert result.returncode == 1
+        assert _NO_CODEX_HANDLE in result.stderr
+        assert harness.calls == []
 
 
 def _claude_default() -> str:

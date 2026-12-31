@@ -112,8 +112,9 @@ class TestWireAuth:
         assert provider.wire_auth() == ("Authorization", "Bearer ", {})
 
     def test_no_auth_mode_raises(self) -> None:
+        provider = Provider(name="x", upstream=EXAMPLE_PROVIDER_UPSTREAM)
         with pytest.raises(ValueError, match="no auth mode"):
-            Provider(name="x", upstream=EXAMPLE_PROVIDER_UPSTREAM).wire_auth()
+            provider.wire_auth()
 
     def test_same_header_differing_prefix_raises(self) -> None:
         # Same header but disagreeing prefixes can't both be serialised into the

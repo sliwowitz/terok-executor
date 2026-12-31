@@ -407,6 +407,33 @@ class TestResolveHostGitIdentity:
         assert email is None
 
 
+class TestHostAuthorship:
+    """``--git-identity-from-host`` credits the host's git user, or says that it cannot."""
+
+    def test_credits_the_host_user(self, capsys: pytest.CaptureFixture[str]) -> None:
+        """The agent stays the author; the host's user is the committer."""
+        from terok_executor.commands import _host_authorship
+
+        with patch(
+            "terok_executor.commands._resolve_host_git_identity",
+            return_value=("Jane Doe", "jane@example.com"),
+        ):
+            assert _host_authorship() == {
+                "human_name": "Jane Doe",
+                "human_email": "jane@example.com",
+                "authorship": "agent-human",
+            }
+        assert "Jane Doe <jane@example.com>" in capsys.readouterr().out
+
+    def test_host_without_a_user_changes_nothing(self, capsys: pytest.CaptureFixture[str]) -> None:
+        """Without ``user.name`` the run keeps its defaults, with a warning."""
+        from terok_executor.commands import _host_authorship
+
+        with patch("terok_executor.commands._resolve_host_git_identity", return_value=(None, None)):
+            assert _host_authorship() == {}
+        assert "user.name not set" in capsys.readouterr().out
+
+
 class TestLockedVaultHint:
     """A locked vault must exit with a remediation hint, not a bare diagnostic."""
 

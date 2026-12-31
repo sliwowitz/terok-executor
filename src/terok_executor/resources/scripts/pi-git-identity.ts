@@ -81,13 +81,13 @@ export default function registerGitIdentity(pi: ExtensionAPI): void {
 
 	// Seed from the model resolved at startup, then track every switch so a
 	// mid-session provider change is reflected in the very next commit.
-	pi.on("session_start", async (_event, ctx) => {
+	pi.on("session_start", (_event, ctx) => {
 		if (ctx.model) {
 			provider = ctx.model.provider;
 			modelId = ctx.model.id;
 		}
 	});
-	pi.on("model_select", async (event) => {
+	pi.on("model_select", (event) => {
 		provider = event.model.provider;
 		modelId = event.model.id;
 	});
