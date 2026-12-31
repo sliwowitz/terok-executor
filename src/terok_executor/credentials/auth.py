@@ -47,7 +47,7 @@ from terok_executor.integrations.sandbox import (
     PHANTOM_CREDENTIALS_MARKER,
 )
 
-from .vendor_files import MAX_CREDENTIAL_BYTES
+from .vendor_files import CLAUDE_LOGIN_FILE, CODEX_LOGIN_FILE, MAX_CREDENTIAL_BYTES
 
 if TYPE_CHECKING:
     from terok_executor.roster import AgentRoster
@@ -1111,10 +1111,10 @@ def _claude_oauth_mount_writer(
     can reach ``api.anthropic.com`` directly (its hardcoded OAuth host).
     """
     if expose_token:
-        src = auth_dir / ".credentials.json"
+        src = auth_dir / CLAUDE_LOGIN_FILE
         dest_dir = mounts_base / "_claude-config"
         _write_bytes_nofollow(
-            dest_dir / ".credentials.json",
+            dest_dir / CLAUDE_LOGIN_FILE,
             read_untrusted_bytes(src, max_bytes=MAX_CREDENTIAL_BYTES),
         )
         print("Real .credentials.json copied to shared Claude config mount.")
@@ -1153,8 +1153,8 @@ def _codex_oauth_mount_writer(
       but nothing wires the proxy yet).
     """
     if expose_token:
-        src = auth_dir / "auth.json"
-        dest_file = mounts_base / "_codex-config" / "auth.json"
+        src = auth_dir / CODEX_LOGIN_FILE
+        dest_file = mounts_base / "_codex-config" / CODEX_LOGIN_FILE
         _write_bytes_nofollow(dest_file, read_untrusted_bytes(src, max_bytes=MAX_CREDENTIAL_BYTES))
         _out.print("[green]Real auth.json copied to shared Codex config mount.[/green]")
         _out.print(
@@ -1216,13 +1216,12 @@ def _write_codex_phantom_auth_json(
         "tokens": tokens,
         "last_refresh": _CODEX_PHANTOM_LAST_REFRESH,
     }
-    return _write_login_json(mounts_base / host_dir / "auth.json", payload)
+    return _write_login_json(mounts_base / host_dir / CODEX_LOGIN_FILE, payload)
 
 
 def _build_codex_shared_id_token(raw_jwt: str) -> str:
     """Return a synthetic JWT with only the Codex-local claims we need."""
     import base64
-    import binascii
     import json
 
     def _b64url(data: dict) -> str:
@@ -1235,7 +1234,7 @@ def _build_codex_shared_id_token(raw_jwt: str) -> str:
             padded = payload + "=" * (-len(payload) % 4)
             decoded = base64.urlsafe_b64decode(padded.encode("ascii"))
             parsed = json.loads(decoded)
-        except (ValueError, json.JSONDecodeError, UnicodeDecodeError, binascii.Error):
+        except ValueError:
             return {}
         return parsed if isinstance(parsed, dict) else {}
 
@@ -1308,7 +1307,7 @@ def _write_claude_credentials_file(
             "rateLimitTier": cred_data.get("rate_limit_tier"),
         }
     }
-    return _write_login_json(mounts_base / host_dir / ".credentials.json", creds)
+    return _write_login_json(mounts_base / host_dir / CLAUDE_LOGIN_FILE, creds)
 
 
 def _write_login_json(path: Path, payload: dict) -> tuple[Path, bytes]:

@@ -40,6 +40,7 @@ from terok_executor.roster.types import EgressProjection
 from terok_executor.sandbox import check_setup
 from terok_executor.task_files import (
     CONTAINER_AGENT_INPUTS,
+    CONTAINER_SHARED_DIR,
     agent_input_dir,
     require_image_input_protocol,
 )
@@ -193,7 +194,7 @@ class AgentRunner:
         human_email: str | None = None,
         authorship: str | None = None,
         shared_dir: Path | None = None,
-        shared_mount: str = "/shared",
+        shared_mount: str = CONTAINER_SHARED_DIR,
         timezone: str | None = None,
         project_id: str = "",
         task_id: str = "",
@@ -272,7 +273,7 @@ class AgentRunner:
         human_email: str | None = None,
         authorship: str | None = None,
         shared_dir: Path | None = None,
-        shared_mount: str = "/shared",
+        shared_mount: str = CONTAINER_SHARED_DIR,
         timezone: str | None = None,
         project_id: str = "",
         task_id: str = "",
@@ -334,7 +335,7 @@ class AgentRunner:
         human_email: str | None = None,
         authorship: str | None = None,
         shared_dir: Path | None = None,
-        shared_mount: str = "/shared",
+        shared_mount: str = CONTAINER_SHARED_DIR,
         timezone: str | None = None,
         project_id: str = "",
         task_id: str = "",
@@ -856,7 +857,7 @@ class AgentRunner:
                     timeout=timeout,
                     check=False,
                 )
-        except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
+        except (OSError, subprocess.TimeoutExpired):
             dest.unlink(missing_ok=True)
             return False
 
@@ -943,7 +944,7 @@ class AgentRunner:
         human_email: str | None = None,
         authorship: str | None = None,
         shared_dir: Path | None = None,
-        shared_mount: str = "/shared",
+        shared_mount: str = CONTAINER_SHARED_DIR,
         timezone: str | None = None,
         project_id: str = "",
         supervisor_task_id: str = "",
@@ -1396,7 +1397,7 @@ class AgentRunner:
         except subprocess.TimeoutExpired:
             proc.terminate()
             print("Agent timed out", file=sys.stderr)
-        except (FileNotFoundError, OSError) as exc:
+        except OSError as exc:
             print(
                 f"Warning [runner]: failed to stream logs for {cname}: {type(exc).__name__}: {exc}",
                 file=sys.stderr,

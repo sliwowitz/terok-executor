@@ -56,12 +56,12 @@ for _mod_name in ("tomli_w", "toml"):
         break
 
 
-def main(target: str, tf_path: pathlib.Path) -> int:
-    """Add *target* to ``trusted`` in *tf_path*; return process exit code."""
+def main(target: str, tf_path: pathlib.Path) -> None:
+    """Add *target* to ``trusted`` in *tf_path*."""
     data = tomllib.loads(tf_path.read_text()) if tf_path.is_file() else {}
     trusted = list(data.get("trusted", []))
     if target in trusted:
-        return 0
+        return
     trusted.append(target)
     data["trusted"] = trusted
     data.setdefault("untrusted", list(data.get("untrusted", [])))
@@ -72,7 +72,6 @@ def main(target: str, tf_path: pathlib.Path) -> int:
     # fresh container doesn't trip on the missing ~/.vibe directory.
     tf_path.parent.mkdir(parents=True, exist_ok=True)
     tf_path.write_text(payload)
-    return 0
 
 
 # -- Private helpers ----------------------------------------------------------
@@ -109,4 +108,4 @@ if __name__ == "__main__":
             file=sys.stderr,
         )
         sys.exit(2)
-    sys.exit(main(sys.argv[1], pathlib.Path(sys.argv[2])))
+    main(sys.argv[1], pathlib.Path(sys.argv[2]))

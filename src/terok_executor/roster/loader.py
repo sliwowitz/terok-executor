@@ -261,7 +261,7 @@ class AgentRoster:
 
     def for_image(self, labels: Mapping[str, str]) -> AgentRoster:
         """Select an image's storage layout before preparing its mounts."""
-        return replace(
+        return replace(  # NOSONAR(S5886) - replace() returns the type of self
             self, _image_generations=image_generations(labels, self._storage_generations)
         )
 

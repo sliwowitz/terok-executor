@@ -42,6 +42,15 @@ from terok_util import UnsafePathError, read_untrusted_text
 MAX_CREDENTIAL_BYTES = 1024 * 1024
 """Maximum bytes accepted from a container-produced credential file."""
 
+CLAUDE_LOGIN_FILE = ".credentials.json"
+"""Name of the file that holds Claude's login in its config directory."""
+
+CODEX_LOGIN_FILE = "auth.json"
+"""Name of the file that holds Codex's login in its config directory."""
+
+API_KEY_FILE = "config.json"
+"""Name of the file that holds an API key as ``{"api_key": "..."}``."""
+
 # ── Reusable building blocks ──────────────────────────────────────────────
 
 

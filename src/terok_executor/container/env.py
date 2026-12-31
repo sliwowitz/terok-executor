@@ -50,7 +50,12 @@ from terok_executor.integrations.sandbox import (
     VolumeSpec,
 )
 from terok_executor.roster.types import EgressProjection
-from terok_executor.task_files import TASK_INPUT_PROTOCOL, agent_config_volumes, agent_input_dir
+from terok_executor.task_files import (
+    CONTAINER_SHARED_DIR,
+    TASK_INPUT_PROTOCOL,
+    agent_config_volumes,
+    agent_input_dir,
+)
 
 CONTAINER_PROTOCOL = int(TASK_INPUT_PROTOCOL)
 """Version of the host↔container env/script contract.
@@ -231,7 +236,7 @@ class ContainerEnvSpec:
     shared_dir: Path | None = None
     """Host-side shared directory.  Created by the assembly function if set."""
 
-    shared_mount: str = "/shared"
+    shared_mount: str = CONTAINER_SHARED_DIR
     """Container-side mount point for the shared directory."""
 
     # -- Directories -------------------------------------------------------

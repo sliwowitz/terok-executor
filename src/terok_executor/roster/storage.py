@@ -55,4 +55,4 @@ def directory_name(name: str, generation: int) -> str:
 
 def has_generation_suffix(name: str) -> bool:
     """Reserve physical mount names for the image-selected storage layout."""
-    return re.fullmatch(r".+\.g[1-9][0-9]*", name) is not None
+    return re.fullmatch(r".+\.g[1-9]\d*", name, re.ASCII) is not None

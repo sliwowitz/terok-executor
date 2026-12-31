@@ -23,6 +23,9 @@ from pydantic import ValidationError
 from terok_util import UnsafePathError, read_untrusted_text
 
 from .vendor_files import (
+    API_KEY_FILE,
+    CLAUDE_LOGIN_FILE,
+    CODEX_LOGIN_FILE,
     MAX_CREDENTIAL_BYTES,
     RawApiKeyJsonFile,
     RawClaudeCredentialsFile,
@@ -69,7 +72,7 @@ def extract_claude_oauth(base_dir: Path) -> dict:
     # either file so a corrupt one doesn't block the alternative.  The
     # ``warn_drift`` breadcrumb keeps format-drift surfaces visible despite
     # the suppression.
-    cred_path = base_dir / ".credentials.json"
+    cred_path = base_dir / CLAUDE_LOGIN_FILE
     try:
         cred = load_vendor_json(RawClaudeCredentialsFile, cred_path)
     except ValidationError as exc:
@@ -87,7 +90,7 @@ def extract_claude_oauth(base_dir: Path) -> dict:
             "rate_limit_tier": oauth.rateLimitTier,
         }
 
-    cfg_path = base_dir / "config.json"
+    cfg_path = base_dir / API_KEY_FILE
     try:
         api_key_cfg = load_vendor_json(RawApiKeyJsonFile, cfg_path)
     except ValidationError as exc:
@@ -110,7 +113,7 @@ def extract_codex_oauth(base_dir: Path) -> dict:
     claim-only JWT from it so Codex's plan-tier and workspace UI keeps
     working without leaking the real OAuth tokens.
     """
-    cred_file = base_dir / "auth.json"
+    cred_file = base_dir / CODEX_LOGIN_FILE
     cred = load_vendor_json(RawCodexAuthFile, cred_file)
     if cred is None:
         raise ValueError(f"Codex credential file not found or unreadable: {cred_file}")
@@ -159,7 +162,7 @@ def extract_api_key_env(base_dir: Path, filename: str = ".env", var_name: str = 
     raise ValueError(f"No API key found in {env_file}")
 
 
-def extract_json_api_key(base_dir: Path, filename: str = "config.json") -> dict:
+def extract_json_api_key(base_dir: Path, filename: str = API_KEY_FILE) -> dict:
     """Extract an API key from a JSON config file (blablador, kisski).
 
     Expects ``{"api_key": "..."}`` at the top level.
@@ -221,10 +224,10 @@ EXTRACTORS: dict[str, tuple] = {
     "vibe": (extract_api_key_env, ".env", "MISTRAL_API_KEY"),
     "gh": (extract_gh_token,),
     "glab": (extract_glab_token,),
-    "blablador": (extract_json_api_key, "config.json"),
-    "kisski": (extract_json_api_key, "config.json"),
-    "openrouter": (extract_json_api_key, "config.json"),
-    "opper": (extract_json_api_key, "config.json"),
+    "blablador": (extract_json_api_key,),
+    "kisski": (extract_json_api_key,),
+    "openrouter": (extract_json_api_key,),
+    "opper": (extract_json_api_key,),
 }
 """Maps provider name → ``(extractor_fn, *extra_args)``."""
 

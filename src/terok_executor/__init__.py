@@ -219,9 +219,7 @@ _LAZY: dict[str, str] = {
     # Runner facade
     "AgentRunner": ".container.runner",
     # Roster (agent catalog + config resolution)
-    "AgentRoster": ".roster",
-    "EgressProjection": ".roster",
-    "providers_config_dir": ".roster",
+    **dict.fromkeys(("AgentRoster", "EgressProjection", "providers_config_dir"), ".roster"),
     # Command registries
     "COMMANDS": "._tree",
     "AGENT_COMMANDS": ".commands:COMMANDS",

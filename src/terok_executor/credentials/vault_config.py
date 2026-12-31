@@ -434,7 +434,7 @@ def _remove_managed_patch_values(shared_dir: Path, provider: str) -> None:
     metadata = _load_metadata(shared_dir)
     files = metadata.setdefault("files", {})
 
-    for filename, file_info in list(files.items()):
+    for filename, file_info in list(files.items()):  # NOSONAR(S7504) - the loop removes entries
         if not isinstance(file_info, dict):
             files.pop(filename, None)
             continue

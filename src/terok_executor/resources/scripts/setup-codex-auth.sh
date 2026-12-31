@@ -19,7 +19,7 @@ if [[ "${1:-}" == "--device-auth" ]]; then
 fi
 
 SOCAT_PID=""
-cleanup() { [ -n "$SOCAT_PID" ] && kill "$SOCAT_PID" 2>/dev/null || true; }
+cleanup() { [[ -n "$SOCAT_PID" ]] && kill "$SOCAT_PID" 2>/dev/null || true; }
 trap cleanup EXIT
 
 echo '>> Setting up port forwarding for codex auth (port 1455)'
@@ -44,8 +44,8 @@ fi
 echo '>> Getting container IP address...'
 CIP=$(ip -4 -o addr show scope global | awk '{print $4}' | cut -d/ -f1 | head -n1)
 
-if [ -z "$CIP" ]; then
-  echo '>> ERROR: Could not detect container IP address'
+if [[ -z "$CIP" ]]; then
+  echo '>> ERROR: Could not detect container IP address' >&2
   exit 1
 fi
 

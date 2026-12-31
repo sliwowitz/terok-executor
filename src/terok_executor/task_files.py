@@ -32,6 +32,7 @@ if TYPE_CHECKING:
 CONTAINER_AGENT_INPUTS = "/home/dev/.terok/input"
 CONTAINER_AGENT_CONFIG = "/home/dev/.terok"
 CONTAINER_AGENT_EVENTS = "/home/dev/.terok/events"
+CONTAINER_SHARED_DIR = "/shared"
 INITIAL_PROMPT_FILENAME = "initial-prompt.txt"
 INITIAL_PROMPT_CONSUMED_FILENAME = "initial-prompt.consumed"
 INPUTS_PROTOCOL_LABEL = "ai.terok.inputs-protocol"

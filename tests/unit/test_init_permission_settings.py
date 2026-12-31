@@ -29,7 +29,7 @@ SCRIPT = (
     / "scripts"
     / "init-ssh-and-repo.sh"
 )
-_BLOCK_START = 'if [[ "${TEROK_UNRESTRICTED:-}" == "1" ]]; then'
+_BLOCK_START = 'if [[ "${TEROK_UNRESTRICTED:-}" == "1" && -d /etc/claude-code ]]; then'
 
 
 def _permission_block() -> str:

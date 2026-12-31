@@ -29,9 +29,10 @@ _terok_env_ready && return 0
 
 # Guard against duplicate PATH prepends on re-source.
 _terok_prepend_path_once() {
+  local dir="$1"
   case ":$PATH:" in
-    *":$1:"*) ;;
-    *) PATH="$1:$PATH" ;;
+    *":$dir:"*) ;;
+    *) PATH="$dir:$PATH" ;;
   esac
 }
 

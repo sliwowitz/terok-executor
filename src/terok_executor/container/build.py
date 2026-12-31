@@ -68,6 +68,8 @@ from terok_executor.task_files import INPUTS_PROTOCOL, INPUTS_PROTOCOL_LABEL
 DEFAULT_BASE_IMAGE = "fedora:44"
 """Default base OS image when none is specified."""
 
+_NO_PODMAN = "podman not found; please install podman"
+
 INSTALLED_ENV_PATH = "/etc/terok/installed.env"
 """In-container env file that scripts source to learn what's installed."""
 
@@ -526,7 +528,7 @@ def build_project_image(
         print("$", shlex.join(cmd))
         subprocess.run(cmd, check=True)
     except FileNotFoundError as exc:
-        raise BuildError("podman not found; please install podman") from exc
+        raise BuildError(_NO_PODMAN) from exc
     except subprocess.CalledProcessError as exc:
         raise BuildError(f"Image build failed: {exc}") from exc
 
@@ -545,7 +547,7 @@ def _tag_image(source: str, alias: str) -> None:
         print("$", shlex.join(cmd))
         subprocess.run(cmd, check=True)
     except FileNotFoundError as exc:
-        raise BuildError("podman not found; please install podman") from exc
+        raise BuildError(_NO_PODMAN) from exc
     except subprocess.CalledProcessError as exc:
         raise BuildError(f"Image tag failed ({alias!r} -> {source!r}): {exc}") from exc
 
@@ -1181,21 +1183,14 @@ def _normalize_base_image(base_image: str | None) -> str:
 # component (the ``:port`` is what made ``localhost:5000/ubuntu:24.04``
 # previously fail — ``:`` was only allowed once, in the tag slot), the
 # name body, and the usual ``:tag`` / ``@sha256:digest`` trailers.
+#
+# ``re.ASCII`` keeps ``\d`` and ``\w`` from accepting other scripts.
+_IMAGE_REGISTRY = r"[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::\d+)?"
+_IMAGE_NAME = r"[A-Za-z0-9](?:[A-Za-z0-9._/-]*[A-Za-z0-9])?"
+_IMAGE_TAG = r"\w[\w.-]*"
+_IMAGE_DIGEST = r"sha256:[A-Fa-f0-9]{64}"
 _BASE_IMAGE_RE = re.compile(
-    r"""^
-        (?:                                         # optional registry component
-            [A-Za-z0-9]                             #   host: leading alnum
-            (?:[A-Za-z0-9.-]*[A-Za-z0-9])?          #   host body (dots/dashes, no slash)
-            (?::[0-9]+)?                            #   optional :port (digits)
-            /                                       #   trailing slash separates from name
-        )?
-        [A-Za-z0-9]                                 # name: leading alnum
-        (?:[A-Za-z0-9._/-]*[A-Za-z0-9])?            # name body, last char alnum
-        (?::[A-Za-z0-9_][A-Za-z0-9_.-]*)?           # optional :tag
-        (?:@sha256:[A-Fa-f0-9]{64})?                # optional @digest
-        $
-    """,
-    re.VERBOSE,
+    f"(?:{_IMAGE_REGISTRY}/)?{_IMAGE_NAME}(?::{_IMAGE_TAG})?(?:@{_IMAGE_DIGEST})?", re.ASCII
 )
 
 
@@ -1312,7 +1307,7 @@ def _clean_packaging_artifacts(dest: Path) -> None:
 def _check_podman() -> None:
     """Raise [`BuildError`][terok_executor.container.build.BuildError] if podman is not on PATH."""
     if find_host_tool("podman") is None:
-        raise BuildError("podman not found; please install podman")
+        raise BuildError(_NO_PODMAN)
 
 
 def _image_exists(image: str) -> bool:
@@ -1380,12 +1375,11 @@ def ensure_default_l1(
     user has enabled"* rather than the implementation-default roster.
     """
     alias = l1_image_tag(base_image)
-    if _image_exists(alias):
-        return alias
-    build_base_images(
-        base_image=base_image,
-        family=family,
-        agents=agents,
-        tag_as_default=True,
-    )
+    if not _image_exists(alias):
+        build_base_images(
+            base_image=base_image,
+            family=family,
+            agents=agents,
+            tag_as_default=True,
+        )
     return alias

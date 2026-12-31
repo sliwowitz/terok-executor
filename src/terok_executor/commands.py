@@ -30,6 +30,16 @@ if TYPE_CHECKING:
     from terok_executor.integrations.sandbox import SandboxConfig
 
 
+# ── Shared arguments ──
+
+_CONTAINER_ARG = ArgDef(name="name", help="Container name")
+_FAMILY_ARG = ArgDef(
+    name="--family",
+    default=None,
+    help="Override package family for unknown base images (deb or rpm)",
+)
+
+
 # ── Handlers ──
 
 
@@ -341,7 +351,8 @@ def _handle_agents_list(*, show_all: bool = False) -> None:
     for name in sorted(names):
         p = roster.agents.get(name)
         auth = roster.auth_providers.get(name)
-        label = p.label if p else (auth.label if auth else name)
+        entry = p or auth
+        label = entry.label if entry else name
         provider = roster.providers.get(name)
         if name in raw:
             kind = raw[name].get("kind", "native")
@@ -800,11 +811,7 @@ RUN_COMMAND = CommandDef(
             default=DEFAULT_BASE_IMAGE,
             help=f"Base OS image (default: {DEFAULT_BASE_IMAGE})",
         ),
-        ArgDef(
-            name="--family",
-            default=None,
-            help="Override package family for unknown base images (deb or rpm)",
-        ),
+        _FAMILY_ARG,
         ArgDef(
             name="--timezone",
             default=None,
@@ -863,11 +870,7 @@ RUN_TOOL_COMMAND = CommandDef(
             default=DEFAULT_BASE_IMAGE,
             help=f"Base OS image (default: {DEFAULT_BASE_IMAGE})",
         ),
-        ArgDef(
-            name="--family",
-            default=None,
-            help="Override package family for unknown base images (deb or rpm)",
-        ),
+        _FAMILY_ARG,
         ArgDef(
             name="--timezone",
             default=None,
@@ -970,11 +973,7 @@ BUILD_COMMAND = CommandDef(
             default=DEFAULT_BASE_IMAGE,
             help=f"Base OS image (default: {DEFAULT_BASE_IMAGE})",
         ),
-        ArgDef(
-            name="--family",
-            default=None,
-            help="Override package family for unknown base images (deb or rpm)",
-        ),
+        _FAMILY_ARG,
         ArgDef(
             name="--agents",
             default="all",
@@ -1027,7 +1026,7 @@ START_COMMAND = CommandDef(
     name="start",
     help="Start a stopped container",
     handler=_handle_start,
-    args=(ArgDef(name="name", help="Container name"),),
+    args=(_CONTAINER_ARG,),
 )
 
 STOP_COMMAND = CommandDef(
@@ -1035,7 +1034,7 @@ STOP_COMMAND = CommandDef(
     help="Stop a container (kept for a later start)",
     handler=_handle_stop,
     args=(
-        ArgDef(name="name", help="Container name"),
+        _CONTAINER_ARG,
         ArgDef(
             name="--timeout",
             type=int,
@@ -1049,7 +1048,7 @@ RM_COMMAND = CommandDef(
     name="rm",
     help="Remove a container and its host-side state",
     handler=_handle_rm,
-    args=(ArgDef(name="name", help="Container name"),),
+    args=(_CONTAINER_ARG,),
 )
 
 SETUP_COMMAND = CommandDef(
@@ -1103,11 +1102,7 @@ SETUP_COMMAND = CommandDef(
             default=DEFAULT_BASE_IMAGE,
             help=f"Base OS image to build L0+L1 on top of (default: {DEFAULT_BASE_IMAGE})",
         ),
-        ArgDef(
-            name="--family",
-            default=None,
-            help="Override package family for unknown base images (deb or rpm)",
-        ),
+        _FAMILY_ARG,
         ArgDef(
             name="--passphrase-tier",
             default=None,
