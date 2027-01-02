@@ -15,6 +15,7 @@ from terok_util import GuestIdentity
 DEFAULT_GUEST = GuestIdentity()
 KIT_GUEST = GuestIdentity("agent", "/home/agent")
 CODEX_KIT_HOME = "/var/lib/terok/codex"
+CODEX_KIT_TASK_CONFIG = "/var/lib/terok/codex-task.json"
 KIT_LABEL = "ai.terok.kit"
 
 

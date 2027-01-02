@@ -1,0 +1,70 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2027 Jiri Vyskocil
+# SPDX-License-Identifier: Apache-2.0
+# terok:container — this file runs inside task containers, not on the host.
+
+"""Apply task routing without replacing Codex's live shared preference file."""
+
+import json
+import os
+import sys
+import tomllib
+from pathlib import Path
+
+REAL_CODEX = "/usr/local/lib/terok/codex-real"
+TASK_CONFIG = Path("/var/lib/terok/codex-task.json")
+RUNTIME_HOME = "/var/lib/terok/codex"
+SEED_KEYS = ("model", "model_reasoning_effort")
+
+
+def main(args: list[str]) -> None:
+    """Prepend global overrides, leaving explicit invocation choices at higher precedence."""
+    overrides = json.loads(TASK_CONFIG.read_text()) if TASK_CONFIG.is_file() else {}
+    shared = read_config(Path(os.environ.get("CODEX_HOME", RUNTIME_HOME)) / "config.toml")
+    seed = read_config(Path.home() / ".codex/config.toml")
+    profile = selected_profile(args, shared)
+    for key in SEED_KEYS:
+        value = seed.get(key)
+        if isinstance(value, str) and key not in shared and key not in profile:
+            overrides[key] = value
+    options = [
+        part
+        for key, value in overrides.items()
+        for part in ("-c", f"{key}={json.dumps(value, ensure_ascii=False)}")
+    ]
+    # -c is a global option in the pinned Codex CLI, before both exec and
+    # app-server. No shell is involved; literal prompt bytes remain one argv.
+    os.execv(REAL_CODEX, [REAL_CODEX, *options, *args])
+
+
+def read_config(path: Path) -> dict:
+    """Read settings only; neither hook authentication nor runtime credentials are opened."""
+    try:
+        return tomllib.loads(path.read_text())
+    except FileNotFoundError:
+        return {}
+
+
+def selected_profile(args: list[str], shared: dict) -> dict:
+    """Respect explicit profile preferences when considering upstream hook defaults."""
+    profile = shared.get("profile")
+    remaining = iter(args)
+    for argument in remaining:
+        if argument == "--":
+            break
+        if argument in {"-p", "--profile"}:
+            profile = next(remaining, None)
+        elif argument.startswith("--profile="):
+            profile = argument.partition("=")[2]
+        elif argument.startswith("-p") and len(argument) > 2:
+            profile = argument[2:]
+    profiles = shared.get("profiles", {})
+    return profiles.get(profile, {}) if isinstance(profiles, dict) else {}
+
+
+if __name__ == "__main__":
+    try:
+        main(sys.argv[1:])
+    except (OSError, ValueError) as error:
+        print(f"Cannot launch Codex Kit: {error}", file=sys.stderr)
+        sys.exit(1)

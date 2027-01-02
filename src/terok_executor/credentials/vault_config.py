@@ -44,6 +44,7 @@ from terok_util import (
 if TYPE_CHECKING:
     from jinja2 import Environment
 
+    from terok_executor.integrations.sandbox import VolumeSpec
     from terok_executor.roster.loader import AgentRoster
 
 _logger = logging.getLogger(__name__)
@@ -244,6 +245,71 @@ def apply_shared_config_patches(
             config_path, records = _write_patch(shared_dir, patch, location)
             _record_managed_patch_values(shared_dir, name, patch["file"], records)
             _logger.debug("Applied config patch for %s → %s", name, config_path)
+
+
+def codex_kit_volumes(
+    roster: AgentRoster,
+    mounts_base: Path,
+    task_dir: Path,
+    *,
+    providers: frozenset[str] | None = None,
+    disabled_providers: frozenset[str] = frozenset(),
+    credential_set: str = "default",
+) -> list[VolumeSpec]:
+    """Keep Codex preferences shared, but endpoints and daemon state task-private.
+
+    The image shim passes routing values to the real CLI at every invocation,
+    including ACP's app-server. No enabled task rewrites the shared profile.
+    Explicitly disabling routing retains the existing exact-match removal of
+    previously managed values; user edits are never removed as managed state.
+    """
+    from terok_executor.guest import CODEX_KIT_HOME, CODEX_KIT_TASK_CONFIG
+    from terok_executor.integrations.sandbox import Sharing, VolumeSpec
+
+    auth = roster.auth_providers["codex"]
+    shared = mounts_base / auth.host_dir_name
+    private = task_dir / "codex-private"
+    values: dict[str, object] = {}
+    with _failure_as_patch_error("Failed to prepare task-private Codex Kit configuration"):
+        with open_untrusted_directory(shared, create=True):
+            pass
+        if "codex" in disabled_providers:
+            _remove_managed_patch_values(shared, "codex")
+        elif providers is None or "codex" in providers:
+            credential = auth.credential_provider or "codex"
+            route = roster.vault_routes.get(credential)
+            if route and route.shared_config_patch:
+                patch = _resolve_patch(route.shared_config_patch, route, credential, credential_set)
+                if patch.get("file") != "config.toml" or "toml_table" in patch:
+                    raise ConfigPatchError(
+                        "Codex Kit requires top-level config.toml route settings"
+                    )
+                values = {
+                    key: _substitute(value, resolve_vault_location())
+                    for key, value in patch.get("toml_set", {}).items()
+                }
+                if any(
+                    key not in {"chatgpt_base_url", "openai_base_url"} or not isinstance(value, str)
+                    for key, value in values.items()
+                ):
+                    raise ConfigPatchError(
+                        "Codex Kit routing supports only the two base URL settings"
+                    )
+        with open_untrusted_directory(private, create=True):
+            pass
+        settings = private / "settings.json"
+        _write_nofollow(settings, json.dumps(values, sort_keys=True).encode("utf-8"))
+        volumes = [
+            VolumeSpec(settings, CODEX_KIT_TASK_CONFIG, sharing=Sharing.PRIVATE, read_only=True)
+        ]
+        for name in ("app-server-control", "app-server-daemon", "packages"):
+            directory = private / name
+            with open_untrusted_directory(directory, create=True):
+                pass
+            volumes.append(
+                VolumeSpec(directory, f"{CODEX_KIT_HOME}/{name}", sharing=Sharing.PRIVATE)
+            )
+    return volumes
 
 
 def resolve_vault_location(token_broker_port: int | None = None) -> VaultLocation:
