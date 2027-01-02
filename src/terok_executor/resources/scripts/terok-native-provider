@@ -26,10 +26,9 @@ own config_patch already points its default provider at the vault, so the
 launcher is never in that path.  When the chosen provider does not serve the
 agent's protocol, the agent is launched unchanged on its default endpoint.
 
-The ACP adapters exec a different binary (``codex-acp``) than the agent, so
-they cannot be launched through this script.  They obtain the same override via
-``terok-native-provider --emit <agent>``, which prints the selected provider's
-launch flags (NUL-separated) instead of exec'ing, and prepend them themselves.
+The native ACP wrapper uses ``--emit`` to obtain the same flags (NUL-separated).
+The Kit's Codex ACP adapter instead takes JSON via its process environment;
+``--kit-codex-acp`` launches its declared command with that context.
 
 Self-contained (stdlib only) because it runs inside task containers where terok
 is not installed.
@@ -38,6 +37,7 @@ Usage:
   codex-provider [--provider NAME] <agent args...>
   vibe-provider  [--provider NAME] <agent args...>
   terok-native-provider --emit <agent>
+  terok-native-provider --kit-codex-acp <command> [args...]
 """
 
 from __future__ import annotations
@@ -47,6 +47,7 @@ import os
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 
 _LAUNCHER_SUFFIX = "-provider"
 """Trailing fragment of the invoked command that names the launcher itself."""
@@ -65,11 +66,13 @@ def main(argv: list[str]) -> int:
     """Apply the agent's provider override, then exec it (or emit it for ACP).
 
     ``terok-native-provider --emit <agent>`` prints the override flags for an
-    external launcher; every other invocation execs the agent named by argv0's
-    ``<agent>-provider`` symlink.
+    external launcher; ``--kit-codex-acp`` runs the declared adapter with JSON
+    settings. Otherwise exec the agent named by argv0's ``<agent>-provider`` symlink.
     """
     if argv[1:2] == ["--emit"]:
         return _emit(argv[2:])
+    if argv[1:2] == ["--kit-codex-acp"]:
+        return _kit_codex_acp(argv[2:])
     agent = _resolve_agent(_invoked_agent(argv[0]))
     provider, agent_args = _split_provider_flag(argv[1:])
     extra_args, extra_env = _override(agent, provider) if provider else ([], {})
@@ -137,6 +140,12 @@ def _override(agent: NativeAgent, provider: str) -> tuple[list[str], dict[str, s
     endpoint and a note is written to stderr.  Returns ``(extra_args, extra_env)``
     to prepend / overlay when exec'ing the agent.
     """
+    handle = _provider_handle(agent, provider)
+    return agent.deliver(provider, *handle) if handle else ([], {})
+
+
+def _provider_handle(agent: NativeAgent, provider: str) -> tuple[str, str] | None:
+    """Resolve the same protocol-specific endpoint for CLI flags and ACP settings."""
     key = provider.upper()
     proto = agent.protocol.upper().replace("-", "_")
     base_url = os.environ.get(f"TEROK_PROVIDER_{key}_BASE_{proto}")
@@ -146,12 +155,33 @@ def _override(agent: NativeAgent, provider: str) -> tuple[list[str], dict[str, s
             f"running {agent.binary} on its default endpoint.",
             file=sys.stderr,
         )
-        return [], {}
-    token_var = f"TEROK_PROVIDER_{key}_TOKEN"
-    return agent.deliver(provider, base_url, token_var)
+        return None
+    return base_url, f"TEROK_PROVIDER_{key}_TOKEN"
 
 
 # ── Per-agent override deliveries ─────────────────────────────────────────────
+
+
+def _codex_provider(provider: str, base_url: str, token_var: str) -> dict[str, str]:
+    """Describe a Codex provider by reference to its existing task token."""
+    return {"name": provider, "base_url": base_url, "env_key": token_var, "wire_api": "responses"}
+
+
+def _kit_codex_acp(command: list[str]) -> int:
+    """Apply task policy without rewriting a shared profile or the adapter's argv."""
+    settings = json.loads(os.environ.get("CODEX_CONFIG") or "{}")
+    instructions = Path.home() / ".terok/input/instructions.md"
+    if instructions.is_file():
+        settings["model_instructions_file"] = str(instructions)
+    mode = "agent-full-access" if os.environ.get("TEROK_UNRESTRICTED") == "1" else "workspace-write"
+    env = {"INITIAL_AGENT_MODE": mode}
+    provider = os.environ.get(_PROVIDER_ENV)
+    if provider and (handle := _provider_handle(_resolve_agent("codex"), provider)):
+        pid = f"terok-{provider}"
+        settings["model_provider"] = env["MODEL_PROVIDER"] = pid
+        settings.setdefault("model_providers", {})[pid] = _codex_provider(provider, *handle)
+    env["CODEX_CONFIG"] = json.dumps(settings)
+    return _exec(command[0], command[1:], env)
 
 
 def _deliver_codex(
@@ -167,10 +197,10 @@ def _deliver_codex(
     pid = f"terok-{provider}"
     settings = {
         "model_provider": _toml_str(pid),
-        f"model_providers.{pid}.name": _toml_str(provider),
-        f"model_providers.{pid}.base_url": _toml_str(base_url),
-        f"model_providers.{pid}.env_key": _toml_str(token_var),
-        f"model_providers.{pid}.wire_api": _toml_str("responses"),
+        **{
+            f"model_providers.{pid}.{key}": _toml_str(value)
+            for key, value in _codex_provider(provider, base_url, token_var).items()
+        },
     }
     args: list[str] = []
     for key, value in settings.items():

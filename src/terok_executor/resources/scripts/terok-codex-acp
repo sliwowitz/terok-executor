@@ -23,6 +23,13 @@ _AGENT_NAME="Codex"
 _AGENT_EMAIL="noreply@openai.com"
 . /usr/local/share/terok/terok-acp-env.sh
 
+# A published adapter owns its entire command. Supply task context via the
+# adapter's JSON interface, not the native npx launcher's -c flags.
+if [[ "${1:-}" == --kit ]]; then
+    shift
+    exec terok-native-provider --kit-codex-acp "$@"
+fi
+
 # With no provider selected the adapter routes through codex's config.toml,
 # which terok's config_patch already points at the vault (chatgpt_base_url → the
 # /backend-api/ split → chatgpt.com).  A selected provider (TEROK_PROVIDER)

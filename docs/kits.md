@@ -56,6 +56,10 @@ state and read-only routing settings. The CLI shim applies routing per
 invocation, including ACP's app-server. It takes model and reasoning defaults
 from the upstream hook only when not set by the user. It does not import the
 publisher's unrestricted approval settings or desktop notification hooks.
+For the published Codex ACP adapter, the guest passes instructions and the
+selected provider through `CODEX_CONFIG`, not legacy command-line options.
+The task's permission choice sets the initial ACP mode to `workspace-write`
+or `agent-full-access`; it is not a permanent restriction on editor choices.
 Other Kit agents do not inherit native profile mounts without a reviewed
 layout. Sealed mode still isolates managed profile data.
 

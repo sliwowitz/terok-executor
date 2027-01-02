@@ -62,11 +62,14 @@ def plan_image(selection: str, guest: GuestIdentity) -> KitPlan:
         env["CODEX_HOME"] = CODEX_KIT_HOME
         env["CODEX_PATH"] = "/usr/local/bin/codex"
         # A Kit's desktop default is not the task owner's approval choice.
-        if endpoint := acp.get("codex"):
+        if (endpoint := acp.get("codex")) and "codex-acp" in plan.provides:
             session_env = endpoint.get("env", {}).copy()
-            if session_env.get("INITIAL_AGENT_MODE") == "agent-full-access":
-                del session_env["INITIAL_AGENT_MODE"]
-                acp["codex"] = {**endpoint, "env": session_env}
+            session_env.pop("INITIAL_AGENT_MODE", None)
+            acp["codex"] = {
+                **endpoint,
+                "command": ["terok-codex-acp", "--kit", *endpoint["command"]],
+                "env": session_env,
+            }
         warnings.append(
             "Codex: using terok's broker, task policy and shared profile instead of Kit login and full-access defaults"
         )

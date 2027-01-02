@@ -124,7 +124,7 @@ def test_codex_from_registry_to_task(tmp_path, builds, monkeypatch, caplog):
     assert labels["ai.terok.kit-root"] == "false"
     assert kit_metadata(labels)["provides"]["codex"] == "0.180.0"
     acp = acp_from_labels(labels)["codex"]
-    assert acp.command == ("codex-acp",)
+    assert acp.command == ("terok-codex-acp", "--kit", "codex-acp")
     assert "INITIAL_AGENT_MODE" not in acp.env
     roster = AgentRoster.shared().for_image(labels)
     spec = ContainerEnvSpec(

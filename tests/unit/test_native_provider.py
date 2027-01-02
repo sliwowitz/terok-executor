@@ -194,6 +194,35 @@ class TestPiNodeCapability:
 class TestCodexDelivery:
     """``_deliver_codex`` renders ``-c`` overrides; no file is written."""
 
+    @pytest.mark.parametrize("unrestricted", [True, False])
+    def test_kit_adapter_receives_task_context(self, np, monkeypatch, tmp_path, unrestricted):
+        """Codex ACP consumes JSON, not CLI options, and retains the publisher's command."""
+        instructions = tmp_path / ".terok/input/instructions.md"
+        instructions.parent.mkdir(parents=True)
+        instructions.touch()
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setenv("TEROK_PROVIDER", "openai")
+        monkeypatch.setenv("TEROK_PROVIDER_OPENAI_BASE_OPENAI_RESPONSES", _OPENAI_RESPONSES_BASE)
+        monkeypatch.setenv("TEROK_PROVIDER_OPENAI_TOKEN", "task-handle")
+        monkeypatch.setenv("TEROK_UNRESTRICTED", "1" if unrestricted else "0")
+        monkeypatch.setenv("CODEX_CONFIG", '{"model":"selected"}')
+        launch = Mock(return_value=0)
+        monkeypatch.setattr(np, "_exec", launch)
+        assert np.main(["terok-native-provider", "--kit-codex-acp", "codex-acp", "a b"]) == 0
+        command, args, env = launch.call_args.args
+        assert (command, args) == ("codex-acp", ["a b"])
+        assert env["INITIAL_AGENT_MODE"] == (
+            "agent-full-access" if unrestricted else "workspace-write"
+        )
+        assert "task-handle" not in env["CODEX_CONFIG"]
+        settings = json.loads(env["CODEX_CONFIG"])
+        assert settings["model_instructions_file"] == str(instructions)
+        assert settings["model"] == "selected"
+        assert settings["model_provider"] == env["MODEL_PROVIDER"] == "terok-openai"
+        provider = settings["model_providers"]["terok-openai"]
+        assert provider["env_key"] == "TEROK_PROVIDER_OPENAI_TOKEN"
+        assert provider["base_url"] == _OPENAI_RESPONSES_BASE
+
     def test_defines_and_selects_a_custom_provider(self, np: ModuleType) -> None:
         """The ``-c`` flags add a ``terok-<name>`` provider and select it."""
         args, env = np._deliver_codex(
