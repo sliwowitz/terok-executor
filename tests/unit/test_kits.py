@@ -376,6 +376,56 @@ def test_http_security_adaptation_is_visible_and_not_reported_as_enforcement(kit
     assert "not enforced" in plan.warnings[0]
 
 
+@pytest.mark.parametrize(
+    "host",
+    [
+        "api.example:0",
+        "api.example:65536",
+        "api.example:abc",
+        "api.example:",
+        "api.example:443:80",
+        "api.example:４４３",
+        "api..example",
+        "-api.example",
+        "api.example-",
+        "api.example:443\n+other.example",
+        "api.example %marker=x",
+    ],
+)
+def test_malformed_network_requests_cannot_reach_native_policy(kit, host):
+    """Reject invalid ports, labels and native policy syntax before a grant is returned."""
+    with pytest.raises(ValueError, match="Kit network"):
+        kit({"capabilities": [cap("network-policy@1", {"runtime": {"allow": [host]}})]})
+
+
+def test_localhost_and_global_wildcards_are_recorded_but_not_granted(kit):
+    """Kit loopback is not shield's special permission to reach a host localhost service."""
+    plan = kit(
+        {
+            "capabilities": [
+                cap(
+                    "network-policy@1",
+                    {
+                        "runtime": {
+                            "allow": [
+                                "LOCALHOST:443",
+                                "localhost.:8000",
+                                "*.localhost",
+                                "*",
+                                "**:443",
+                                "API.EXAMPLE:00443",
+                                "*.example.org",
+                            ]
+                        }
+                    },
+                )
+            ]
+        }
+    )
+    assert plan.grants == ("*.example.org", "api.example:443")
+    assert any("does not grant Kit localhost or global wildcard" in item for item in plan.warnings)
+
+
 def test_storage_types_and_provenance_are_not_collapsed(kit):
     """Stable consumed repository, not publisher's source claim, identifies shared backing."""
     plan = kit(

@@ -20,7 +20,8 @@ from typing import Any
 
 from terok_util import GuestIdentity
 
-from ..integrations.sandbox import Sharing, VolumeSpec
+from ..bindings import WORKSPACE_MOUNT
+from ..integrations.sandbox import Sharing, VolumeSpec, validate_host_mount_target
 
 _HOST_STORAGE = "kit-host"
 _TASK_STORAGE = "kit-volumes"
@@ -53,6 +54,9 @@ def kit_volumes(
     if len(set(destinations)) != len(destinations):
         raise ValueError("Duplicate Kit storage destinations")
     for destination in destinations:
+        if PurePosixPath(WORKSPACE_MOUNT).is_relative_to(destination):
+            raise ValueError(f"Kit storage overlaps managed workspace: {destination}")
+        validate_host_mount_target(str(destination))
         for volume in existing:
             protected = PurePosixPath(volume.container_path)
             if destination.is_relative_to(protected) or protected.is_relative_to(destination):
@@ -98,7 +102,7 @@ def _request(
         or raw_path == "/"
         or str(destination) != raw_path
         or ".." in destination.parts
-        or "\0" in raw_path
+        or any(char in raw_path for char in ":\0\n\r")
     ):
         raise ValueError(f"Kit storage requires a canonical non-root guest path: {raw_path!r}")
     identity, source = mount.get("identity"), mount.get("source")

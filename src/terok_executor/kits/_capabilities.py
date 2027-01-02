@@ -25,7 +25,9 @@ _SUPPORTED = {
 _CAP_FIELDS = {"type", "name", "description", "optional", "config", "source"}
 _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _MODE = re.compile(r"0?[0-7]{3,4}")
-_HOST = re.compile(r"(?:\*{1,2}|(?:\*\.)?[A-Za-z0-9][A-Za-z0-9.-]*)(?::[0-9]+)?")
+_HOST_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+_HOST = re.compile(rf"(?:\*\.)?{_HOST_LABEL}(?:\.{_HOST_LABEL})*")
+_MAX_PORT = 65535
 
 
 def compose(units: list[Unit], provides: dict[str, str], env: dict[str, str]) -> KitPlan:
@@ -51,10 +53,15 @@ def compose(units: list[Unit], provides: dict[str, str], env: dict[str, str]) ->
                     raise ValueError(f"{at}: duplicate storage destination {mount['path']}")
                 mounts[mount["path"]] = mount
             elif kind.startswith("network-policy@"):
-                grants.update(_network(config, kind))
+                allowed, declined = _network(config, kind)
+                grants.update(allowed)
                 warnings.append(
                     f"{at}: experimental network adaptation unions install/runtime allow hosts; deny, HTTP constraints and phase isolation are not enforced"
                 )
+                if declined:
+                    warnings.append(
+                        f"{at}: native policy does not grant Kit localhost or global wildcard requests: {', '.join(sorted(declined))}"
+                    )
             elif kind == "acp@1":
                 agent, endpoint = _acp(config)
                 if agent not in provides:
@@ -244,10 +251,11 @@ def _mount(kind: str, config: dict, source: str) -> dict:
     return {**config, "type": kind, "source": source, "identity": repository}
 
 
-def _network(config: dict, kind: str) -> set[str]:
+def _network(config: dict, kind: str) -> tuple[set[str], set[str]]:
     """Project requested allow hosts while explicitly disclaiming restrictive parity."""
     _keys(config, {"install", "runtime"}, kind)
-    grants = set()
+    grants: set[str] = set()
+    declined: set[str] = set()
     for phase in config.values():
         _keys(phase, {"allow", "deny"}, "network phase")
         for action, entries in phase.items():
@@ -263,12 +271,25 @@ def _network(config: dict, kind: str) -> set[str]:
                     hosts = entry.get("hosts", [])
                     if not isinstance(hosts, list) or not hosts:
                         raise ValueError("HTTP rule requires hosts")
-                for host in hosts:
-                    if not isinstance(host, str) or not _HOST.fullmatch(host):
-                        raise ValueError(f"Invalid Kit network host: {host!r}")
+                for value in hosts:
+                    host, blocked = _network_host(value)
                     if action == "allow":
-                        grants.add(host)
-    return grants
+                        (declined if blocked else grants).add(host)
+    return grants, declined
+
+
+def _network_host(value: Any) -> tuple[str, bool]:
+    """Normalize the supported host grammar without creating native host-service grants."""
+    if not isinstance(value, str):
+        raise ValueError(f"Invalid Kit network host: {value!r}")
+    host, separator, port = value.partition(":")
+    if separator and (not port.isascii() or not port.isdigit() or not 1 <= int(port) <= _MAX_PORT):
+        raise ValueError(f"Invalid Kit network port: {value!r}")
+    host = host.lower().removesuffix(".")
+    if host not in {"*", "**"} and (len(host) > 253 or not _HOST.fullmatch(host)):
+        raise ValueError(f"Unsupported or invalid Kit network host: {value!r}")
+    blocked = host in {"*", "**", "localhost"} or host.endswith(".localhost")
+    return host + (f":{int(port)}" if separator else ""), blocked
 
 
 def _acp(config: dict) -> tuple[str, dict]:

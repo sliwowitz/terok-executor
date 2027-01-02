@@ -87,7 +87,7 @@ def test_kit_cannot_obscure_managed_workspace_or_runtime_channels(tmp_path, dest
         VolumeSpec(tmp_path / "workspace", "/workspace"),
         VolumeSpec(tmp_path / "runtime", "/run/terok"),
     ]
-    with pytest.raises(ValueError, match="overlaps managed"):
+    with pytest.raises(ValueError, match="managed"):
         materialize(tmp_path, [request(path=destination)], existing=existing)
     assert not (tmp_path / "scope").exists()
 
@@ -99,6 +99,9 @@ def test_kit_cannot_obscure_managed_workspace_or_runtime_channels(tmp_path, dest
         {"mode": "not-octal"},
         {"path": "/a/../b"},
         {"path": "/"},
+        {"path": "/data:ro"},
+        {"path": "/data\nother"},
+        {"path": "/data\rother"},
         {"identity": "forged-owner"},
         {"source": REPOSITORY + ":moving-tag"},
         {"size": "-1g"},
@@ -109,6 +112,39 @@ def test_unsupported_or_malformed_storage_fails_before_allocating(tmp_path, upda
     with pytest.raises(ValueError):
         materialize(tmp_path, [request(**update)])
     assert not (tmp_path / "scope").exists()
+
+
+@pytest.mark.parametrize(
+    "destination",
+    [
+        "/workspace",
+        "/run",
+        "/run/terok",
+        "/run/terok/vault",
+        "/run/terok-user",
+        "/run/terok-wayland",
+        "/usr/local/share",
+        "/usr/local/share/terok-sandbox/bridges/extra",
+    ],
+)
+def test_reserved_destinations_are_protected_without_preexisting_mounts(tmp_path, destination):
+    """Late-added runtime sockets and the operator workspace cannot be hidden by a Kit."""
+    with pytest.raises(ValueError, match="managed"):
+        materialize(tmp_path, [request(path=destination)])
+    assert not (tmp_path / "scope").exists()
+
+
+def test_workspace_descendant_is_allowed_only_without_managed_workspace_mount(tmp_path):
+    """A cache inside the native writable workspace is not an implicit host binding."""
+    destination = "/workspace/cache"
+    (volume,) = materialize(tmp_path, [request(path=destination)])
+    assert volume.container_path == destination
+    with pytest.raises(ValueError, match="overlaps managed"):
+        materialize(
+            tmp_path,
+            [request(path=destination)],
+            existing=[VolumeSpec(tmp_path / "workspace", "/workspace")],
+        )
 
 
 def test_backing_symlink_is_not_followed(tmp_path):

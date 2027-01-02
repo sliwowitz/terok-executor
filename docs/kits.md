@@ -93,7 +93,7 @@ required request fails rather than being reported as functional support.
 | `acp@1` | Preserve complete commands and endpoint environment for protocol major 1. Endpoints without a composed agent provider are ignored with a warning. Attach uses the running task's image metadata and stdio transport. |
 | `volume@1` | Task-scoped directory backing; no tmpfs or capacity guarantee. |
 | `host-mount@1` | Operator-managed directory backing shared by consumed repository and guest destination, not arbitrary descriptor-selected host paths. |
-| `network-policy@1`, `network-policy@2` | Union install/runtime allow-host requests. Deny rules, HTTP methods/paths and phase isolation are not enforced; an explicit warning marks this security adaptation. |
+| `network-policy@1`, `network-policy@2` | Union install/runtime allow-host requests using native wildcard matching. Deny rules, HTTP methods/paths and phase isolation are not enforced; an explicit warning marks this security adaptation. Localhost and global-wildcard requests are omitted with a warning, not translated into native host-service access. |
 | `credential@1` | Not selected. Optional requests expose service candidates for native authentication; required stock delivery fails. |
 | Context, skills, open-URL and other capabilities | Not implemented: optional requests/groups are skipped; required requests fail. |
 
@@ -111,7 +111,10 @@ repository plus destination, so changing a published version does not choose a
 fresh directory. For local capability mixins, the canonical descriptor path is
 the identity. Initial octal modes apply only when backing is first created;
 existing permissions and contents are preserved. Storage requests cannot
-overlap workspace or other managed mounts. Nested Kit storage mounts are
+replace the workspace, overlap its mounted backing, or obscure sandbox runtime
+paths (including before those runtime mounts are added). A descendant of the
+native unmounted workspace can hold Kit storage. Destinations containing mount
+syntax delimiters such as `:` are unsupported. Nested Kit storage mounts are
 ordered parent first.
 
 Kit storage never bypasses native sealed isolation. Sealed mode copies backing
