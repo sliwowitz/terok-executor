@@ -2,6 +2,7 @@
 - User Guide
     - [Agents](agents.md)
     - [Launch Modes](launch-modes.md)
+    - [Experimental Kits](kits.md)
     - [Security](security.md)
 - Developer Guide
     - [Vault](vault.md)
