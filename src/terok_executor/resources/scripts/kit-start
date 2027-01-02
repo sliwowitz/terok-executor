@@ -1,0 +1,122 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2027 Jiri Vyskocil
+# SPDX-License-Identifier: Apache-2.0
+# terok:container — this file runs inside task containers, not on the host.
+
+"""Run the selected Kit's setup before the workload, without inheriting credentials."""
+
+import json
+import os
+import pwd
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+PLAN = Path("/usr/local/lib/terok/kit.json")
+INSTALLED = Path("/var/lib/terok/kit-state/installed")
+WORKSPACE = "/workspace"
+HOOK_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+CREDENTIAL_MODE = re.compile(r"SBX_CRED_[A-Z0-9_]+_MODE")
+
+
+def main() -> None:
+    """Apply declared files each boot, install once, then run ordered startup hooks."""
+    lifecycle = json.loads(PLAN.read_text())["lifecycle"]
+    guest = account("agent")
+    for entry in lifecycle["files"]:
+        try:
+            write_file(entry, guest)
+        except OSError as exc:
+            raise RuntimeError(f"{origin(entry)}: file setup failed: {exc.strerror}") from exc
+    if not INSTALLED.exists():
+        run_hooks(lifecycle["install"], default_user="0")
+        INSTALLED.touch()
+        if os.geteuid() == 0:
+            os.chown(INSTALLED, guest.pw_uid, guest.pw_gid)
+    run_hooks(lifecycle["startup"], default_user="agent")
+
+
+def account(user: str) -> pwd.struct_passwd:
+    """Resolve Kit's agent role to the image-selected guest, not a hardcoded login."""
+    if user == "agent":
+        user = os.environ.get("TEROK_GUEST_USER", "agent")
+    return pwd.getpwuid(int(user)) if user.isdecimal() else pwd.getpwnam(user)
+
+
+def write_file(entry: dict, guest: pwd.struct_passwd) -> None:
+    """Leave declared files and newly created parents owned by the workload account."""
+    path = Path(entry["path"])
+    if not entry.get("overwrite", True) and os.path.lexists(path):
+        return
+    missing = []
+    parent = path.parent
+    while not parent.exists():
+        missing.append(parent)
+        parent = parent.parent
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(entry["content"])
+    if os.geteuid() == 0:
+        for created in [*missing, path]:
+            os.chown(created, guest.pw_uid, guest.pw_gid)
+    path.chmod(int(entry.get("mode", "0644"), 8))
+
+
+def run_hooks(hooks: list[dict], *, default_user: str) -> None:
+    """Run each selected hook separately; a failure stops boot and names its source."""
+    for hook in hooks:
+        try:
+            user = account(hook.get("user", default_user))
+            privileges = {}
+            if os.geteuid() == 0:
+                privileges = {
+                    "user": user.pw_uid,
+                    "group": user.pw_gid,
+                    "extra_groups": os.getgrouplist(user.pw_name, user.pw_gid),
+                }
+            elif (os.geteuid(), os.getegid()) != (user.pw_uid, user.pw_gid):
+                raise RuntimeError(
+                    f"hook needs user {user.pw_name}; root bootstrap was not selected"
+                )
+            print(f">> Kit hook {origin(hook)}", flush=True)
+            result = subprocess.run(  # nosec B603 - operator-selected Kit argv runs inside the guest
+                hook["command"],
+                env=hook_env(hook, user),
+                cwd=user.pw_dir,
+                stdin=subprocess.DEVNULL,
+                check=False,
+                **privileges,
+            )
+            if result.returncode:
+                raise RuntimeError(f"hook exited with status {result.returncode}")
+        except (OSError, KeyError, RuntimeError) as exc:
+            raise RuntimeError(f"{origin(hook)}: {exc}") from exc
+
+
+def hook_env(hook: dict, user: pwd.struct_passwd) -> dict[str, str]:
+    """Supply only the supported sandbox inputs, never the workload's credential env.
+
+    This prototype exposes workspace and unbound credential modes. Other optional
+    facilities (for example an MCP gateway) remain absent, even when requested.
+    PATH is the guest platform baseline; HOME belongs to the hook's chosen account.
+    """
+    env = {"PATH": HOOK_PATH, "HOME": user.pw_dir}
+    for name in hook.get("env", []):
+        if name == "WORKSPACE_DIR":
+            env[name] = os.environ.get("REPO_ROOT") or WORKSPACE
+        elif CREDENTIAL_MODE.fullmatch(name):
+            env[name] = "none"
+    return env
+
+
+def origin(entry: dict) -> str:
+    """Identify the immutable Kit and hook/file location without echoing its command."""
+    return json.dumps(f"{entry['source']} {entry['location']}", ensure_ascii=True)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, KeyError, RuntimeError) as error:
+        print(f"Kit startup failed: {error}", file=sys.stderr)
+        sys.exit(1)
