@@ -32,6 +32,7 @@ from terok_executor.container.env import (
 )
 from terok_executor.credentials.auth import write_login_state
 from terok_executor.credentials.vault_config import resolve_vault_location
+from terok_executor.guest import CODEX_KIT_HOME, CODEX_KIT_TASK_CONFIG, KIT_GUEST, KIT_LABEL
 from terok_executor.integrations.sandbox import (
     CONTAINER_SSH_SIGNER_SOCKET,
     CONTAINER_VAULT_SOCKET,
@@ -707,6 +708,31 @@ class TestVaultTokenInjection:
         assert route["upstream"] == f"https://{MISTRAL_API_HOST}"
         assert route["path_upstreams"] == {"/api/vibe/": f"https://{MISTRAL_CONSOLE_HOST}"}
         assert {MISTRAL_API_HOST, MISTRAL_CONSOLE_HOST} <= set(result.egress.deny_to_vault)
+
+    def test_codex_kit_api_key_login_is_task_private(self, workspace, envs_dir, roster, tmp_path):
+        """The app-server needs a usable API login even if a stale OAuth marker exists."""
+        cfg = _make_vault_db(tmp_path, "openai")
+        roster = roster.for_image(KIT_GUEST.labels() | {KIT_LABEL: '{"provides":{"codex":"1"}}'})
+        write_login_state(roster, {"openai": {"type": "oauth", "access_token": "old"}}, envs_dir)
+        shared = envs_dir / "_codex-config" / "auth.json"
+        original = shared.read_bytes()
+        spec = _spec(
+            workspace,
+            envs_dir,
+            agent_name="codex",
+            disabled_vault_patch_providers=frozenset({"codex"}),
+        )
+        with patch("terok_executor.integrations.sandbox.SandboxConfig", return_value=cfg):
+            result = assemble_container_env(spec, roster, caller_manages_vault=False)
+
+        auth = _find_vol(result.volumes, CODEX_KIT_HOME + "/auth.json")
+        assert auth.read_only
+        token = result.env["OPENAI_API_KEY"]
+        assert token.startswith("terok-p-")
+        assert json.loads(auth.host_path.read_text()) == {"OPENAI_API_KEY": token}
+        assert shared.read_bytes() == original
+        route = _find_vol(result.volumes, CODEX_KIT_TASK_CONFIG)
+        assert json.loads(route.host_path.read_text())["openai_base_url"].endswith("/v1")
 
     def test_codex_apps_receives_same_phantom_token(self, workspace, envs_dir, roster, tmp_path):
         """Codex's Apps MCP bearer aliases the protected OpenAI handle."""

@@ -43,7 +43,7 @@ from terok_util import (
 
 from terok_executor._util import detect_host_timezone
 from terok_executor.bindings import HostBindings
-from terok_executor.credentials.vendor_files import MAX_CREDENTIAL_BYTES
+from terok_executor.credentials.vendor_files import CODEX_LOGIN_FILE, MAX_CREDENTIAL_BYTES
 from terok_executor.guest import CODEX_KIT_HOME
 from terok_executor.integrations.sandbox import (
     CONTAINER_SSH_SIGNER_SOCKET,
@@ -809,6 +809,7 @@ def _inject_vault_tokens(
     versus a soft-fail to empty results (standalone default).
     """
     from terok_executor.credentials.auth import write_login_state
+    from terok_executor.credentials.extractors import CRED_TYPE_API_KEY, credential_type
     from terok_executor.credentials.vault_commands import scan_leaked_credentials
     from terok_executor.integrations.sandbox import SandboxConfig
 
@@ -826,6 +827,17 @@ def _inject_vault_tokens(
     logins = write_login_state(
         roster, grants.credentials, mounts_base, keep=expose_credential_providers | real_logins
     )
+    if "codex" in roster.kit.get("provides", {}) and "codex" not in expose_credential_providers:
+        # app-server reads auth.json, not just OPENAI_API_KEY. Never inherit
+        # another task's subscription login or persist a task token in the seed.
+        auth = roster.auth_providers["codex"]
+        service = auth.credential_provider or "codex"
+        if (
+            service in grants.tokens
+            and credential_type(grants.credentials[service]) == CRED_TYPE_API_KEY
+        ):
+            login = mounts_base / auth.host_dir_name / CODEX_LOGIN_FILE
+            logins[login] = json.dumps({"OPENAI_API_KEY": grants.tokens[service]}).encode()
 
     # Per-container ports if the caller allocated them (production path);
     # fallback to the host-singleton ``cfg`` fields for tests + ad-hoc
