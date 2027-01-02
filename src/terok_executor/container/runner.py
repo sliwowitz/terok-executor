@@ -25,11 +25,17 @@ from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from typing import IO, TYPE_CHECKING, Any, Literal, cast
 
-from terok_util import GuestIdentity, require_host_tool, require_setup, sanitize_log_text
+from terok_util import (
+    GuestIdentity,
+    read_config_top_level,
+    require_host_tool,
+    require_setup,
+    sanitize_log_text,
+)
 
 from terok_executor._util import detect_host_timezone
 from terok_executor.bindings import HostBindings
-from terok_executor.guest import DEFAULT_GUEST, guest_path
+from terok_executor.guest import DEFAULT_GUEST, KIT_LABEL, guest_path
 from terok_executor.integrations.sandbox import (
     BrokerContext,
     SandboxConfig,
@@ -154,6 +160,7 @@ class AgentRunner:
         base_image: str = "fedora:44",
         family: str | None = None,
         cfg: SandboxConfig | None = None,
+        experimental: bool | None = None,
     ) -> None:
         if sandbox is not None and runtime is not None and sandbox.runtime is not runtime:
             # Split backends would mean port reservations on one runtime
@@ -166,6 +173,7 @@ class AgentRunner:
             )
         self._base_image = base_image
         self._family = family
+        self._experimental = experimental
         self._sandbox: Sandbox | None = sandbox
         self._runtime: ContainerRuntime | None = runtime
         self._roster: AgentRoster | None = roster
@@ -651,6 +659,14 @@ class AgentRunner:
             observed = selected_image.inspect()
             if observed is None:
                 raise BuildError(f"Cannot launch image {image!r}: image is absent")
+            if KIT_LABEL in observed.labels or observed.labels.get("ai.terok.kit-root") == "true":
+                enabled = (
+                    self._experimental
+                    if self._experimental is not None
+                    else read_config_top_level("experimental")
+                )
+                if enabled is not True:
+                    raise BuildError("Launching a Kit image requires experimental: true")
             guest = GuestIdentity.from_labels(observed.labels)
         except (RuntimeError, ValueError) as exc:
             raise BuildError(str(exc)) from exc
@@ -1071,13 +1087,20 @@ class AgentRunner:
 
     def _ensure_images(self) -> str:
         """Ensure L0+L1 images exist, return L1 tag."""
-        images = ImageBuilder(self._base_image, self._family).build_base()
-        return images.l1
+        builder = ImageBuilder.configured(self._base_image, self._family)
+        if self._experimental is not None:
+            builder = replace(builder, experimental=self._experimental)
+        try:
+            return builder.build_base(agents=builder.configured_agents()).l1
+        except ValueError as exc:
+            raise BuildError(str(exc)) from exc
 
     def _ensure_sidecar_image(self, tool_name: str) -> str:
         """Ensure sidecar L1 exists for *tool_name*, return its tag."""
 
-        return ImageBuilder(self._base_image, self._family).build_sidecar(tool_name=tool_name)
+        return ImageBuilder.configured(self._base_image, self._family).build_sidecar(
+            tool_name=tool_name
+        )
 
     def _provision_workspace(
         self,

@@ -48,7 +48,7 @@ def test_prepared_launch_resolves_identity_for_agents_and_tools(
     if root_hook:
         labels["ai.terok.kit-root"] = "true"
     sandbox.runtime.image.return_value.inspect.return_value = ImageInspection(IMAGE_ID, labels)
-    runner = AgentRunner(sandbox=sandbox)
+    runner = AgentRunner(sandbox=sandbox, experimental=root_hook)
     command = ["bash", "-lc", "init-ssh-and-repo.sh && workload"]
     with patch.object(runner, "_require_host_setup"):
         runner.launch_prepared(

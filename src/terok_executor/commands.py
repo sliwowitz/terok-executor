@@ -326,7 +326,9 @@ def _handle_auth(
         Authenticator(agent).run(
             None,
             mounts_dir=mounts_dir(),
-            image=lambda: ImageBuilder(base).ensure_default_l1(),
+            image=lambda: ImageBuilder.configured(base).ensure_default_l1(
+                ImageBuilder.configured_agents()
+            ),
             device_auth=device_auth,
         )
 
@@ -396,7 +398,7 @@ def _handle_build(
     *,
     base: str = DEFAULT_BASE_IMAGE,
     family: str | None = None,
-    agents: str = "all",
+    agents: str | None = None,
     rebuild: bool = False,
     full_rebuild: bool = False,
     sidecar: bool = False,
@@ -405,9 +407,9 @@ def _handle_build(
     from .container.build import BuildError, ImageBuilder
     from .roster import AgentRoster
 
-    selection = AgentRoster.parse_selection(agents)
+    selection = AgentRoster.parse_selection(agents) if agents else ImageBuilder.configured_agents()
 
-    builder = ImageBuilder(base, family=family)
+    builder = ImageBuilder.configured(base, family=family)
     try:
         images = builder.build_base(agents=selection, rebuild=rebuild, full_rebuild=full_rebuild)
     except (BuildError, ValueError) as e:
@@ -685,8 +687,9 @@ def _build_images_with_banner(base: str, family: str | None) -> None:
     print("Subsequent runs reuse the cached layers and start instantly.")
     print("──────────────────────────────────────────────────────────────")
     try:
-        images = ImageBuilder(base, family=family).build_base()
-    except BuildError as exc:
+        builder = ImageBuilder.configured(base, family=family)
+        images = builder.build_base(agents=builder.configured_agents())
+    except (BuildError, ValueError) as exc:
         raise SystemExit(f"Build failed: {exc}") from exc
     print("──────────────────────────────────────────────────────────────")
     print(f"L0: {images.l0}")
@@ -705,8 +708,9 @@ def _remove_images(base: str) -> None:
                 "image",
                 "rm",
                 "--force",
-                ImageBuilder(base).l1_tag(),
-                ImageBuilder(base).l0_tag,
+                ImageBuilder.configured(base).configured_l1_tag(),
+                ImageBuilder.configured(base).l1_tag(),
+                ImageBuilder.configured(base).l0_tag,
             ],
             capture_output=True,
             timeout=30,
@@ -992,8 +996,8 @@ BUILD_COMMAND = CommandDef(
         _FAMILY_ARG,
         ArgDef(
             name="--agents",
-            default="all",
-            help='Comma-separated roster entries to install, or "all" (default).',
+            default=None,
+            help='Roster entries to install (default: image.agents, else "all").',
         ),
         ArgDef(name="--rebuild", action="store_true", help="Force rebuild (cache bust)"),
         ArgDef(

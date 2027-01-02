@@ -91,7 +91,7 @@ def test_handle_auth_empty_api_key_raises() -> None:
 def test_handle_build_routes_through_image_builder() -> None:
     """``_handle_build`` calls ``ImageBuilder(base, family).build_base()``."""
     images = ImageSet(l0="l0:tag", l1="l1:tag")
-    with mock.patch("terok_executor.container.build.ImageBuilder") as cls:
+    with mock.patch("terok_executor.container.build.ImageBuilder.configured") as cls:
         cls.return_value.build_base.return_value = images
         _handle_build(base="fedora:44", family="rpm", agents="claude", sidecar=False)
     cls.assert_called_once_with("fedora:44", family="rpm")
@@ -119,7 +119,7 @@ def test_build_failure_reaches_the_operator_without_a_prompt(build: Callable[[],
 def test_handle_build_sidecar_flag_builds_sidecar() -> None:
     """``sidecar=True`` triggers ``build_sidecar`` after the L0/L1 build."""
     images = ImageSet(l0="l0", l1="l1")
-    with mock.patch("terok_executor.container.build.ImageBuilder") as cls:
+    with mock.patch("terok_executor.container.build.ImageBuilder.configured") as cls:
         cls.return_value.build_base.return_value = images
         cls.return_value.build_sidecar.return_value = "sidecar:tag"
         _handle_build(base="fedora:44", family=None, agents="all", sidecar=True)
@@ -153,7 +153,7 @@ def test_build_images_with_banner_routes_through_image_builder(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """Friendly first-run wrapper calls ``ImageBuilder.build_base()``."""
-    with mock.patch("terok_executor.container.build.ImageBuilder") as cls:
+    with mock.patch("terok_executor.container.build.ImageBuilder.configured") as cls:
         cls.return_value.build_base.return_value = ImageSet(l0="L0", l1="L1")
         _build_images_with_banner("fedora:44", None)
     cls.assert_called_once_with("fedora:44", family=None)

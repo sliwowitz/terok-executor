@@ -293,7 +293,13 @@ class Preflight:
         """Check whether L0+L1 container images exist."""
         from terok_executor.container.build import ImageBuilder
 
-        tag = ImageBuilder(self.base_image).l1_tag()
+        builder = ImageBuilder.configured(self.base_image, self.family)
+        if builder.kit and not builder.experimental:
+            return CheckResult("container images", False, "image.kit requires experimental: true")
+        try:
+            tag = builder.configured_l1_tag()
+        except ValueError as exc:
+            return CheckResult("container images", False, str(exc))
         try:
             result = subprocess.run(
                 [require_host_tool("podman"), "image", "exists", tag],
@@ -400,8 +406,9 @@ def _fix_images(base_image: str, family: str | None = None) -> bool:
 
     _print_first_build_preamble()
     try:
-        ImageBuilder(base_image, family).build_base()
-    except BuildError as exc:
+        builder = ImageBuilder.configured(base_image, family)
+        builder.build_base(agents=builder.configured_agents())
+    except (BuildError, ValueError) as exc:
         print(f"  Build failed: {exc}", file=sys.stderr)
         return False
     _print_first_build_postamble()
@@ -452,7 +459,9 @@ def _fix_credentials(
         Authenticator(provider).run(
             None,
             mounts_dir=mounts_dir if mounts_dir is not None else _default_mounts_dir(),
-            image=lambda: ImageBuilder(base_image, family=family).ensure_default_l1(),
+            image=lambda: ImageBuilder.configured(base_image, family=family).ensure_default_l1(
+                ImageBuilder.configured_agents()
+            ),
             credential_set=credential_set,
         )
     except SystemExit:  # NOSONAR(S5754) - a cancelled login exits; the caller reports it
