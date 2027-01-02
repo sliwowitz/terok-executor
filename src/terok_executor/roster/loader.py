@@ -31,9 +31,10 @@ from functools import lru_cache
 from pathlib import Path
 
 from pydantic import ValidationError
-from terok_util import deep_merge, namespace_config_dir, yaml
+from terok_util import GuestIdentity, deep_merge, namespace_config_dir, yaml
 
 from terok_executor.credentials.auth import AuthProvider
+from terok_executor.guest import guest_path
 from terok_executor.integrations.sandbox import DoctorCheck, SandboxConfig
 from terok_executor.provider.providers import Agent
 
@@ -81,6 +82,7 @@ class AgentRoster:
     sidecar specs, install snippets, and help blurbs by name.
     """
 
+    guest: GuestIdentity = GuestIdentity()
     _agents: dict[str, Agent] = field(default_factory=dict)
     _providers: dict[str, Provider] = field(default_factory=dict)
     _auth_providers: dict[str, AuthProvider] = field(default_factory=dict)
@@ -250,7 +252,11 @@ class AgentRoster:
         directory, only one entry is returned.
         """
         return tuple(
-            replace(mount, host_dir=self._host_dir(mount.host_dir, mount.storage_owner))
+            replace(
+                mount,
+                host_dir=self._host_dir(mount.host_dir, mount.storage_owner),
+                container_path=guest_path(mount.container_path, self.guest),
+            )
             for mount in self._mounts
             if self._has_storage(mount.storage_owner)
         )
@@ -263,7 +269,9 @@ class AgentRoster:
     def for_image(self, labels: Mapping[str, str]) -> AgentRoster:
         """Select an image's storage layout before preparing its mounts."""
         return replace(  # NOSONAR(S5886) - replace() returns the type of self
-            self, _image_generations=image_generations(labels, self._storage_generations)
+            self,
+            guest=GuestIdentity.from_labels(labels),
+            _image_generations=image_generations(labels, self._storage_generations),
         )
 
     def mount_host_dir(self, name: str) -> str:

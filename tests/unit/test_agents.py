@@ -35,8 +35,8 @@ from terok_executor.provider.wrappers import (
 from tests.constants import (
     CONTAINER_CLAUDE_MEMORY_OVERRIDE,
     CONTAINER_CLAUDE_SESSION_PATH,
-    CONTAINER_INSTRUCTIONS_PATH,
     CONTAINER_TEROK_DIR,
+    CONTAINER_TEROK_SHARE_DIR,
 )
 
 
@@ -323,7 +323,7 @@ class TestWriteSessionHook:
             settings_path = Path(td) / "settings.json"
             hook_command = (
                 "python3 -c \"import json,sys; print(json.load(sys.stdin)['session_id'])\""
-                f" > {CONTAINER_CLAUDE_SESSION_PATH}"
+                ' > "$HOME/.terok/claude-session.txt"'
             )
             original = json.dumps(
                 {
@@ -410,7 +410,9 @@ class TestInjectOpencodeInstructions:
             config_path = Path(td) / "opencode.json"
             _inject_opencode_instructions(config_path)
             data = json.loads(config_path.read_text(encoding="utf-8"))
-            assert data["instructions"] == [str(CONTAINER_INSTRUCTIONS_PATH)]
+            assert data["instructions"] == [
+                str(CONTAINER_TEROK_SHARE_DIR / "task/input/instructions.md")
+            ]
             assert data["$schema"] == "https://opencode.ai/config.json"
 
     def test_idempotent_when_already_present(self) -> None:
@@ -420,7 +422,9 @@ class TestInjectOpencodeInstructions:
             _inject_opencode_instructions(config_path)
             _inject_opencode_instructions(config_path)
             data = json.loads(config_path.read_text(encoding="utf-8"))
-            assert data["instructions"] == [str(CONTAINER_INSTRUCTIONS_PATH)]
+            assert data["instructions"] == [
+                str(CONTAINER_TEROK_SHARE_DIR / "task/input/instructions.md")
+            ]
 
     def test_preserves_existing_instructions(self) -> None:
         """Appends to existing instructions list."""
@@ -456,7 +460,9 @@ class TestInjectOpencodeInstructions:
             config_path.write_text("not valid json", encoding="utf-8")
             _inject_opencode_instructions(config_path)
             data = json.loads(config_path.read_text(encoding="utf-8"))
-            assert data["instructions"] == [str(CONTAINER_INSTRUCTIONS_PATH)]
+            assert data["instructions"] == [
+                str(CONTAINER_TEROK_SHARE_DIR / "task/input/instructions.md")
+            ]
 
 
 class TestProviderShortcutWrappers:

@@ -42,6 +42,7 @@ from terok_executor.task_files import (
     require_task_input_protocol,
     write_initial_prompt,
 )
+from tests.constants import CONTAINER_TEROK_SHARE_DIR
 
 
 @pytest.fixture
@@ -274,7 +275,7 @@ def test_shared_opencode_instructions_upgrade_preserves_vendor_entries(tmp_path)
     _inject_opencode_instructions(config)
     assert json.loads(config.read_text())["instructions"] == [
         "custom.md",
-        f"{CONTAINER_AGENT_INPUTS}/instructions.md",
+        str(CONTAINER_TEROK_SHARE_DIR / "task/input/instructions.md"),
     ]
     inode = config.stat().st_ino
     _inject_opencode_instructions(config)

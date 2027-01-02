@@ -105,7 +105,9 @@ def prepare_agent_config_dir(spec: AgentConfigSpec) -> Path:
     # can invoke any agent (each provider gets its own shell function).
     from .wrappers import generate_all_wrappers
 
-    wrapper = generate_all_wrappers(storage_generations=roster.storage_generations)
+    wrapper = generate_all_wrappers(storage_generations=roster.storage_generations).replace(
+        "/home/dev/.terok/", f"{roster.guest.home}/.terok/"
+    )
     write_untrusted_text(inputs_dir / "terok-executor.sh", wrapper)
 
     # Write SessionStart hook — only for providers that support it (Claude)
@@ -156,25 +158,27 @@ def _inject_opencode_instructions(config_path: Path) -> None:
     """Inject the instructions file path into an opencode.json config.
 
     Ensures the ``"instructions"`` key is a list containing the container-local
-    path ``"/home/dev/.terok/input/instructions.md"``.  If the file does not exist it
+    link to this image’s task inputs.  If the file does not exist it
     is created with the required ``$schema`` key.  If the instructions entry is already present the
     file is left untouched (idempotent).
 
     Uses the same inter-process file lock + atomic-replace pattern as
     `_write_session_hook` for concurrency safety.
     """
-    instr_path = f"{CONTAINER_AGENT_INPUTS}/instructions.md"
-    legacy_path = "/home/dev/.terok/instructions.md"
+    instr_path = "/usr/local/share/terok/task/input/instructions.md"
+    legacy_paths = ("/home/dev/.terok/instructions.md", f"{CONTAINER_AGENT_INPUTS}/instructions.md")
     schema_url = "https://opencode.ai/config.json"
     with untrusted_file_lock(config_path.with_name(config_path.name + ".lock")):
         existing = _read_config(config_path)
         schema_added = "$schema" not in existing
         existing.setdefault("$schema", schema_url)
         instructions = existing.get("instructions")
-        legacy_removed = isinstance(instructions, list) and legacy_path in instructions
+        legacy_removed = isinstance(instructions, list) and any(
+            item in legacy_paths for item in instructions
+        )
         if legacy_removed and isinstance(instructions, list):
             instructions = existing["instructions"] = [
-                item for item in instructions if item != legacy_path
+                item for item in instructions if item not in legacy_paths
             ]
         if isinstance(instructions, list) and instr_path in instructions:
             if not schema_added and not legacy_removed:
@@ -193,7 +197,7 @@ def _write_session_hook(settings_path: Path) -> None:
     (``<envs>/_claude-config/settings.json``), so this function must be
     idempotent across many task launches/projects.
 
-    The hook captures the session ID to ``/home/dev/.terok/claude-session.txt``
+    The hook captures the session ID to ``$HOME/.terok/claude-session.txt``
     on every session start.  That path is in the per-task ``agent-config`` mount,
     so session IDs remain task-local even though the hook definition is shared.
     The wrapper reads this file to add ``--resume`` on subsequent invocations,
@@ -207,7 +211,7 @@ def _write_session_hook(settings_path: Path) -> None:
     """
     hook_command = (
         "python3 -c \"import json,sys; print(json.load(sys.stdin)['session_id'])\""
-        " > /home/dev/.terok/claude-session.txt"
+        ' > "$HOME/.terok/claude-session.txt"'
     )
     hook_entry = {"hooks": [{"type": "command", "command": hook_command}]}
     with untrusted_file_lock(settings_path.with_name(settings_path.name + ".lock")):
@@ -218,6 +222,12 @@ def _write_session_hook(settings_path: Path) -> None:
         sessions = hooks.get("SessionStart")
         if not isinstance(sessions, list):
             sessions = hooks["SessionStart"] = []
+        legacy = hook_command.replace(
+            '"$HOME/.terok/claude-session.txt"', "/home/dev/.terok/claude-session.txt"
+        )
+        sessions[:] = [
+            item for item in sessions if item != {"hooks": [{"type": "command", "command": legacy}]}
+        ]
         if any(
             isinstance(item, dict)
             and isinstance(item.get("hooks"), list)

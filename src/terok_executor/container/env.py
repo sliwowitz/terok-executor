@@ -321,7 +321,7 @@ def assemble_container_env(
     env["TASK_ID"] = spec.task_id
     env["REPO_ROOT"] = "/workspace"
     env["TEROK_CONTAINER_PROTOCOL"] = str(CONTAINER_PROTOCOL)
-    env["CLAUDE_CONFIG_DIR"] = "/home/dev/.claude"
+    env["CLAUDE_CONFIG_DIR"] = f"{roster.guest.home}/.claude"
 
     # 1b. Timezone — explicit override wins, otherwise follow the host
     if tz := spec.timezone or detect_host_timezone():
@@ -572,7 +572,7 @@ def _agent_config_mounts(
     file mount keeps instructions separate from the shared settings and
     history, without replacing the selected agent profile.
     """
-    volumes = list(agent_config_volumes(config_dir))
+    volumes = list(agent_config_volumes(config_dir, guest=roster.guest))
     for mount in roster.mounts:
         if mount.provider != "vibe":
             continue
