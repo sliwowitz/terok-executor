@@ -4,7 +4,7 @@ You are running inside an isolated Podman container managed by terok.
 
 ## Workspace
 
-- `/workspace/` — Your working directory. Git setup is best-effort; check the checkout before working if the remote was unavailable.
+- `/workspace/` — Your working directory. It can be a Gate checkout, an operator's live directory, or empty. Check its contents before working.
 - `$HOME/` — Your home directory
 - The container IS the security boundary — you have full filesystem access within it.
 {% if has_shared_dir %}
@@ -27,11 +27,11 @@ Verify each file exists and report its actual path, not a `sandbox:` link.
 {% else %}
 - Use the image's package manager for any tools you need.
 {% endif %}
-- The environment is disposable — feel free to install, configure, and experiment.
+- The container is disposable, but changes to writable host mounts persist.
 
 ## Pre-installed tools
 
-git, gh (GitHub CLI), glab (GitLab CLI), rg (ripgrep), fd-find, jq, yq, ast-grep (structural code search/rewrite using AST patterns; `ast-grep run -p 'PATTERN' -l LANG` to search), toad (multi-agent TUI via ACP; `toad` to launch, `toad -a claude` to skip agent selection).
+git, rg (ripgrep), fd-find, jq, yq, ast-grep (structural code search/rewrite using AST patterns; `ast-grep run -p 'PATTERN' -l LANG` to search). The selected image may also include gh (GitHub CLI), glab (GitLab CLI) and toad (multi-agent TUI via ACP; `toad` to launch, `toad -a claude` to skip agent selection).
 
 Python 3 and Node.js are available. Use {% if family == "deb" %}`sudo apt install`{% elif family == "rpm" %}`sudo dnf install`{% else %}the image's package manager{% endif %} or `pip`/`npm` for anything else.
 
@@ -53,7 +53,7 @@ use `vibe --resume` to choose a transcript explicitly.
 - Git identity is pre-configured:
   - Author (you): AI agent name and email (set automatically)
   - Committer: human operator's name and email
-- The repo was cloned from a gated or upstream source.
+- Check the current branch, working tree and remotes before modifying a checkout.
 - Always work on a branch; commit with clear, descriptive messages.
 
 ## Conventions
