@@ -28,6 +28,7 @@ from typing import IO, TYPE_CHECKING, Any, Literal, cast
 from terok_util import require_host_tool, require_setup, sanitize_log_text
 
 from terok_executor._util import detect_host_timezone
+from terok_executor.bindings import HostBindings
 from terok_executor.integrations.sandbox import (
     BrokerContext,
     SandboxConfig,
@@ -110,6 +111,7 @@ class _RunRequest:
     cpus: str | None = None
     caps: Sequence[str] | None = None
     workspace: Path | None = None
+    volumes: Sequence[VolumeSpec] = ()
     ephemeral: bool = False
     hooks: LifecycleHooks | None = None
     tool_args: tuple[str, ...] = ()
@@ -229,6 +231,7 @@ class AgentRunner:
         cpus: str | None = None,
         caps: Sequence[str] | None = None,
         workspace: Path | None = None,
+        volumes: Sequence[VolumeSpec] = (),
         ephemeral: bool = False,
         hooks: LifecycleHooks | None = None,
         human_name: str | None = None,
@@ -281,6 +284,7 @@ class AgentRunner:
                 cpus=cpus,
                 caps=caps,
                 workspace=workspace,
+                volumes=volumes,
                 ephemeral=ephemeral,
                 hooks=hooks,
                 human_name=human_name,
@@ -310,6 +314,7 @@ class AgentRunner:
         cpus: str | None = None,
         caps: Sequence[str] | None = None,
         workspace: Path | None = None,
+        volumes: Sequence[VolumeSpec] = (),
         ephemeral: bool = False,
         hooks: LifecycleHooks | None = None,
         human_name: str | None = None,
@@ -344,6 +349,7 @@ class AgentRunner:
                 cpus=cpus,
                 caps=caps,
                 workspace=workspace,
+                volumes=volumes,
                 ephemeral=ephemeral,
                 hooks=hooks,
                 human_name=human_name,
@@ -374,6 +380,7 @@ class AgentRunner:
         cpus: str | None = None,
         caps: Sequence[str] | None = None,
         workspace: Path | None = None,
+        volumes: Sequence[VolumeSpec] = (),
         ephemeral: bool = False,
         hooks: LifecycleHooks | None = None,
         human_name: str | None = None,
@@ -410,6 +417,7 @@ class AgentRunner:
                 cpus=cpus,
                 caps=caps,
                 workspace=workspace,
+                volumes=volumes,
                 ephemeral=ephemeral,
                 hooks=hooks,
                 human_name=human_name,
@@ -437,6 +445,7 @@ class AgentRunner:
         follow: bool = True,
         timeout: int = 600,
         workspace: Path | None = None,
+        volumes: Sequence[VolumeSpec] = (),
         ephemeral: bool = False,
         timezone: str | None = None,
         project_id: str = "",
@@ -466,6 +475,7 @@ class AgentRunner:
                 tool_args=tool_args,
                 branch=branch,
                 workspace=workspace,
+                volumes=volumes,
                 ephemeral=ephemeral,
                 timezone=timezone,
                 project_id=project_id,
@@ -623,7 +633,6 @@ class AgentRunner:
             CONTAINER_RUNTIME_DIR,
             GpuConfigError,
             RunSpec,
-            Sharing,
             VolumeSpec,
             allocate_per_container_resources,
             normalize_gpus,
@@ -1086,8 +1095,7 @@ class AgentRunner:
         """
         host_dir: Path | None = None
         if workspace is not None:
-            host_dir = workspace.expanduser().resolve()
-            host_dir.mkdir(parents=True, exist_ok=True)
+            host_dir = HostBindings.resolve(workspace).workspace
 
         if repo is None:
             return WorkspaceProvision(host_dir, None, None, None)
@@ -1171,9 +1179,7 @@ class AgentRunner:
             env["CODE_REPO"] = provision.code_repo
             env["TEROK_INITIAL_CLONE"] = "1"
 
-        volumes: tuple[VolumeSpec, ...] = ()
-        if provision.host_dir is not None:
-            volumes = (VolumeSpec(provision.host_dir, "/workspace", sharing=Sharing.PRIVATE),)
+        volumes = HostBindings(provision.host_dir, tuple(request.volumes)).apply(())
         # Sidecar tools carry the real API key directly (no vault relay), so
         # their provider host must stay reachable — no generated deny tier.
         return ContainerEnvResult(
@@ -1265,7 +1271,7 @@ class AgentRunner:
             ContainerEnvSpec(
                 task_id=task_id,
                 agent_name=request.agent,
-                workspace_host_path=provision.host_dir,
+                host_bindings=HostBindings(provision.host_dir, tuple(request.volumes)),
                 code_repo=provision.code_repo,
                 initial_clone=bool(provision.code_repo),
                 branch=request.branch,

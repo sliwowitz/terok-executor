@@ -155,6 +155,7 @@ def _handle_run(
     memory: str | None = None,
     cpus: str | None = None,
     workspace: str | None = None,
+    volume: list[str] | None = None,
     ephemeral: bool = False,
     git_identity_from_host: bool = False,
     shared_dir: str | None = None,
@@ -175,7 +176,10 @@ def _handle_run(
         # exit-code contract (3 = run setup; 1 stays for task-level failure).
         raise SystemExit(3)
 
+    from .bindings import HostBindings
     from .container.runner import AgentRunner
+
+    bindings = HostBindings.resolve(workspace, volume or ())
 
     # Bare ``run <agent>`` works on an isolated clone of the current repo;
     # with --workspace the mounted directory's own content is the default.
@@ -194,7 +198,8 @@ def _handle_run(
         "gpus": gpus,
         "memory": memory,
         "cpus": cpus,
-        "workspace": Path(workspace) if workspace else None,
+        "workspace": bindings.workspace,
+        "volumes": bindings.volumes,
         "ephemeral": ephemeral,
         **(_host_authorship() if git_identity_from_host else {}),
         "shared_dir": resolved_shared_dir,
@@ -235,6 +240,7 @@ def _handle_run_tool(
     name: str | None = None,
     timeout: int = 600,
     workspace: str | None = None,
+    volume: list[str] | None = None,
     ephemeral: bool = False,
     tool_args: list[str] | None = None,
     base: str = DEFAULT_BASE_IMAGE,
@@ -252,7 +258,10 @@ def _handle_run_tool(
     ):
         raise SystemExit(3)
 
+    from .bindings import HostBindings
     from .container.runner import AgentRunner
+
+    bindings = HostBindings.resolve(workspace, volume or ())
 
     # Same default policy as ``run``: bare invocation works on an isolated
     # clone of the current repo; --workspace brings its own content.
@@ -269,7 +278,8 @@ def _handle_run_tool(
         gate=effective_gate,
         name=name,
         timeout=timeout,
-        workspace=Path(workspace) if workspace else None,
+        workspace=bindings.workspace,
+        volumes=bindings.volumes,
         ephemeral=ephemeral,
         timezone=timezone,
         allow_debugger=debug,
@@ -788,6 +798,11 @@ RUN_COMMAND = CommandDef(
             "(default: the workspace lives in the container)",
         ),
         ArgDef(
+            name="--volume",
+            action="append",
+            help="Live host bind HOST:CONTAINER[:ro,rw,z,Z] (repeatable; no relabel by default)",
+        ),
+        ArgDef(
             name="--rm",
             dest="ephemeral",
             action="store_true",
@@ -855,6 +870,11 @@ RUN_TOOL_COMMAND = CommandDef(
             name="--workspace",
             help="Host directory to mount at /workspace "
             "(default: the workspace lives in the container)",
+        ),
+        ArgDef(
+            name="--volume",
+            action="append",
+            help="Live host bind HOST:CONTAINER[:ro,rw,z,Z] (repeatable; no relabel by default)",
         ),
         ArgDef(
             name="--rm",

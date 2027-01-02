@@ -64,6 +64,7 @@ if TYPE_CHECKING:
         list_authenticated_agents as list_authenticated_agents,
     )
     from .acp.kit import KIT_LABEL as KIT_LABEL, acp_from_labels as acp_from_labels
+    from .bindings import HostBindings as HostBindings
     from .commands import COMMANDS as AGENT_COMMANDS  # noqa: F401 - renamed re-export
     from .config_schema import (
         ExecutorConfigView as ExecutorConfigView,
@@ -222,6 +223,7 @@ _LAZY: dict[str, str] = {
     "known_family": ".container.build",
     "package_repo_hosts": ".container.build",
     # Container environment assembly
+    "HostBindings": ".bindings",
     "ContainerEnvSpec": ".container.env",
     "assemble_container_env": ".container.env",
     # Clone cache + injection helpers
@@ -261,6 +263,7 @@ _BOOTSTRAP_FREE = frozenset(
         "acp_socket_is_live",
         "connect_acp",
         "list_authenticated_agents",
+        "HostBindings",
         "providers_config_dir",
         "CLAUDE_OAUTH_UNROUTED_ENV",
         "CLAUDE_OAUTH_UNROUTED_ON",

@@ -137,3 +137,19 @@ See the [Developer Guide](https://terok-ai.github.io/terok-executor/developer/).
 ## License
 
 [Apache-2.0](LICENSES/Apache-2.0.txt)
+
+### Operator workspaces and additional host binds
+
+```bash
+terok-executor run codex --interactive --workspace "$PWD" \
+  --volume "$HOME/reference:/reference:ro" \
+  --volume "$HOME/build-cache:/workspace/build:rw"
+```
+
+`--workspace` uses an existing directory as-is at `/workspace`. Repeated
+`--volume HOST:CONTAINER[:ro,rw,z,Z]` options add existing files or directories;
+read/write is the default. Sources are resolved before launch, never created
+or deleted by the runner. SELinux relabeling is **off** by default: add `z`
+(shared) or `Z` (private) deliberately, because even a read-only relabel changes
+host metadata. Nested mounts are ordered parent-first; duplicate destinations
+and mounts obscuring managed runtime or agent channels are rejected.

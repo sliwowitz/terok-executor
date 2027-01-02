@@ -155,6 +155,7 @@ depends_on = [
 [[modules]]
 path = "terok_executor.container.env"
 depends_on = [
+    "terok_executor.bindings",
     "terok_executor.credentials.vendor_files",
     "terok_executor.task_files",
     "terok_executor._util",
@@ -176,6 +177,7 @@ depends_on = [
 [[modules]]
 path = "terok_executor.container.runner"
 depends_on = [
+    "terok_executor.bindings",
     "terok_executor.task_files",
     "terok_executor.sandbox",
     "terok_executor._util",
@@ -276,6 +278,7 @@ depends_on = [
 [[modules]]
 path = "terok_executor.commands"
 depends_on = [
+    "terok_executor.bindings",
     "terok_executor.acp",
     "terok_executor.config_schema",
     "terok_executor.container.build",
@@ -336,3 +339,8 @@ depends_on = ["terok_executor.integrations.sandbox"]
 [[modules]]
 path = "terok_executor.container.inject"
 depends_on = ["terok_executor.task_files", "terok_executor.integrations.sandbox"]
+
+# Explicit operator-selected host bindings.
+[[modules]]
+path = "terok_executor.bindings"
+depends_on = ["terok_executor.integrations.sandbox"]

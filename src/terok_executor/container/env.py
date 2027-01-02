@@ -42,6 +42,7 @@ from terok_util import (
 )
 
 from terok_executor._util import detect_host_timezone
+from terok_executor.bindings import HostBindings
 from terok_executor.credentials.vendor_files import MAX_CREDENTIAL_BYTES
 from terok_executor.integrations.sandbox import (
     CONTAINER_SSH_SIGNER_SOCKET,
@@ -111,6 +112,9 @@ class ContainerEnvSpec:
     """Prepared writable task state; its sibling inputs hold safe credential snapshots."""
 
     # -- Workspace location --------------------------------------------------
+
+    host_bindings: HostBindings = field(default_factory=HostBindings)
+    """Explicit live bindings chosen by the operator, separate from managed state."""
 
     workspace_host_path: Path | None = None
     """Host-side workspace directory — caller pre-creates, mounted as
@@ -447,7 +451,7 @@ def assemble_container_env(
 
     return ContainerEnvResult(
         env=env,
-        volumes=tuple(volumes),
+        volumes=spec.host_bindings.apply(volumes),
         egress=egress,
         broker_context=broker_context,
     )

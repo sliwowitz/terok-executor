@@ -78,6 +78,7 @@ from terok_sandbox import (  # noqa: F401 - re-exported public API
     remove_container_state,
     stage_line,
     systemd_creds_has_tpm2,
+    validate_host_mount_target,
     write_sidecar,
     yaml_update_section,
 )
@@ -143,6 +144,7 @@ __all__ = [
     "remove_container_state",
     "stage_line",
     "systemd_creds_has_tpm2",
+    "validate_host_mount_target",
     "write_sidecar",
     "yaml_update_section",
 ]

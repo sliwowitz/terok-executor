@@ -70,9 +70,10 @@ class TestProvisionWorkspace:
         assert provision.code_repo is None
         assert provision.gate_token is None
 
-    def test_workspace_dir_is_created_and_mounted(self, tmp_path: Path) -> None:
-        """A --workspace dir is created on demand and returned as the mount."""
-        target = tmp_path / "made-on-demand"
+    def test_existing_workspace_is_mounted(self, tmp_path: Path) -> None:
+        """An operator workspace is returned unchanged as the live mount."""
+        target = tmp_path / "existing"
+        target.mkdir()
         provision = AgentRunner(sandbox=_mock_sandbox())._provision_workspace(
             workspace=target, repo=None, gate=True
         )
