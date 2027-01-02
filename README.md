@@ -133,6 +133,8 @@ Higher-layer orchestrators (such as `terok`) typically construct a `SandboxConfi
 ## Development
 
 See the [Developer Guide](https://terok-ai.github.io/terok-executor/developer/).
+For the experimental Codex image and a capability matrix, see
+[Kit mixins](docs/kits.md).
 
 ## License
 

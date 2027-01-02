@@ -6,6 +6,65 @@ Kit conformance claim: the resulting task follows terok's security and
 credential model. Enable experimental features before building or launching a
 Kit-backed task.
 
+## Try Codex
+
+After normal host setup, add this to the operator's `config.yml`:
+
+```yaml
+experimental: true
+image:
+  kit: codex
+  agents: codex
+```
+
+In a disposable checkout, with a working broker:
+
+```bash
+terok-executor build
+terok-executor auth codex             # skip if already configured
+terok-executor run codex --interactive --no-gate --workspace "$PWD"
+```
+
+The workspace is a **live**, writable bind at `/workspace`; this example does
+not clone or initialize Git. Omit the bind to keep the checkout out of the
+container. Optional `--volume HOST:DEST:ro` binds are also operator choices,
+not requests that an upstream Kit can make on a host path.
+
+The included `resources/kits/codex.yaml` selects the published Codex CLI
+0.180.0 and ACP 2.18.0 by digest. To try another revision, copy the file,
+update the references and digests, and point `image.kit` at its absolute path.
+An edit changes the build tag. If you track a floating tag instead, request
+an explicit rebuild to fetch new metadata. Existing tasks keep their image's
+resolved plan. Credentials and private settings do not belong in Kit arguments,
+which can appear in the image.
+
+## What stays native
+
+The Kit supplies files, versions, declared capabilities and hooks. The
+executor supplies L0, the L1 workload, launch and resume commands, agent
+instrumentation and broker adapters. For an agent provided by the Kit, its
+native installer is skipped, not run a second time. Other selected agents keep
+their native installers (`image.agents` defaults to all). Generic mixins can
+contribute tools, storage, lifecycle and ACP without a roster entry. That does
+not automatically teach the task runner a new agent's headless CLI.
+
+Codex requires the `agent` login at `/home/agent`, the default for Kit builds.
+The installed executable lives under `~/.codex`. Mounting the native profile
+there would hide it, so the shared profile uses `CODEX_HOME=/var/lib/terok/codex`
+instead. Tasks get separate package and daemon directories, synthetic login
+state and read-only routing settings. The CLI shim applies routing per
+invocation, including ACP's app-server. It takes model and reasoning defaults
+from the upstream hook only when not set by the user. It does not import the
+publisher's unrestricted approval settings or desktop notification hooks.
+Other Kit agents do not inherit native profile mounts without a reviewed
+layout. Sealed mode still isolates managed profile data.
+
+The authorization boundary is the task, not the client binary. A Kit request
+does not grant a provider account. Any client in a task can use the services
+granted to that task. There is no automatic raw-secret fallback and no
+intercepting HTTP proxy. Review the warnings below before trusting a publisher
+or mounting data.
+
 ## Accepted sources
 
 A local YAML set selects published mixins and their create-time arguments:
