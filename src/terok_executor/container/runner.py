@@ -1088,9 +1088,8 @@ class AgentRunner:
 
         Raises:
             SystemExit: For a nonempty mount without a checkout when a
-                repository is requested, or a local *repo* with the gate disabled — a host
-                directory is unreachable from inside the container except
-                through the gate; bind-mount it with ``--workspace``
+                repository is requested, or a *repo* with the gate disabled. Git initialization is a
+                gate facility; use existing files through ``--workspace``
                 instead, or drop ``--no-gate``.
         """
         host_dir: Path | None = None
@@ -1106,20 +1105,13 @@ class AgentRunner:
                 "Choose an empty directory or omit the repository to use these files as-is."
             )
 
-        code_repo, local_path = _resolve_repo(repo)
-        source = code_repo or str(local_path)
-        gate_token: str | None = None
-        if gate:
-            effective_repo, gate_token = self._setup_gate(source)
-        elif local_path is not None:
+        if not gate:
             raise SystemExit(
-                f"Local repo {local_path} is unreachable from the container "
-                "without the gate; drop --no-gate, or bind-mount it with "
-                "--workspace instead."
+                "Repository initialization requires the gate; drop --no-gate, "
+                "or omit the repository and bind existing files with --workspace."
             )
-        else:
-            # Ungated URL: the container clones the upstream directly.
-            effective_repo = source
+        code_repo, local_path = _resolve_repo(repo)
+        effective_repo, gate_token = self._setup_gate(code_repo or str(local_path))
 
         return WorkspaceProvision(host_dir, effective_repo, gate_token, local_path)
 
@@ -1169,11 +1161,18 @@ class AgentRunner:
         """Assemble a sidecar tool's launch: minimal env, no shared mounts, real API key."""
         from .env import ContainerEnvResult
 
-        env = {"TASK_ID": task_id, "REPO_ROOT": "/workspace"}
+        env = {
+            "TASK_ID": task_id,
+            "REPO_ROOT": "/workspace",
+            "CODE_REPO": provision.code_repo or "",
+            "CLONE_FROM": "",
+            "GIT_BRANCH": request.branch if provision.code_repo and request.branch else "",
+            "TEROK_INITIAL_CLONE": "1" if provision.code_repo else "0",
+            "EXTERNAL_REMOTE_URL": "",
+            "GATE_REMOTE_URL": "",
+        }
         if tz := request.timezone or detect_host_timezone():
             env["TZ"] = tz
-        if request.branch:
-            env["GIT_BRANCH"] = request.branch
         env.update(self._direct_credential_env(request.agent, roster=roster))
         if provision.code_repo:
             env["CODE_REPO"] = provision.code_repo
@@ -1274,7 +1273,7 @@ class AgentRunner:
                 host_bindings=HostBindings(provision.host_dir, tuple(request.volumes)),
                 code_repo=provision.code_repo,
                 initial_clone=bool(provision.code_repo),
-                branch=request.branch,
+                branch=request.branch if provision.code_repo else None,
                 unrestricted=request.unrestricted,
                 agent_config_dir=agent_config_dir,
                 envs_dir=mounts_base,

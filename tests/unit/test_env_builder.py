@@ -178,7 +178,7 @@ class TestBaseEnv:
 
     def test_no_implicit_clone(self, base_spec, roster):
         result = assemble_container_env(base_spec, roster, caller_manages_vault=True)
-        assert "TEROK_INITIAL_CLONE" not in result.env
+        assert result.env["TEROK_INITIAL_CLONE"] == "0"
 
     def test_claude_config_dir(self, base_spec, roster):
         result = assemble_container_env(base_spec, roster, caller_manages_vault=True)
@@ -362,11 +362,11 @@ class TestRepoSetup:
 
     def test_no_branch_omits_key(self, base_spec, roster):
         result = assemble_container_env(base_spec, roster, caller_manages_vault=True)
-        assert "GIT_BRANCH" not in result.env
+        assert result.env["GIT_BRANCH"] == ""
 
     def test_no_code_repo_omits_key(self, base_spec, roster):
         result = assemble_container_env(base_spec, roster, caller_manages_vault=True)
-        assert "CODE_REPO" not in result.env
+        assert result.env["CODE_REPO"] == ""
 
 
 # ---------------------------------------------------------------------------

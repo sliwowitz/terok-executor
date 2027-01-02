@@ -86,13 +86,12 @@ class TestProvisionWorkspace:
         with pytest.raises(SystemExit, match="--workspace"):
             runner._provision_workspace(workspace=None, repo=str(tmp_path), gate=False)
 
-    def test_ungated_url_passes_through(self) -> None:
-        """--no-gate with a URL hands the upstream straight to the init script."""
-        provision = AgentRunner(sandbox=_mock_sandbox())._provision_workspace(
-            workspace=None, repo="https://github.com/user/repo.git", gate=False
-        )
-        assert provision.code_repo == "https://github.com/user/repo.git"
-        assert provision.gate_token is None
+    def test_ungated_url_is_refused(self) -> None:
+        """The container must not silently bypass Gate for managed Git setup."""
+        with pytest.raises(SystemExit, match="requires the gate"):
+            AgentRunner(sandbox=_mock_sandbox())._provision_workspace(
+                workspace=None, repo="https://github.com/user/repo.git", gate=False
+            )
 
     @pytest.mark.parametrize("existing_checkout", [False, True])
     def test_standalone_mount_is_not_a_private_cache_destination(
@@ -104,9 +103,12 @@ class TestProvisionWorkspace:
         workspace.mkdir()
         if existing_checkout:
             (workspace / ".git").mkdir()
-        with patch("terok_executor.container.cache.seed_workspace_from_clone_cache") as seed:
+        with (
+            patch("terok_executor.container.cache.seed_workspace_from_clone_cache") as seed,
+            patch.object(runner, "_setup_gate", return_value=(tmp_path.as_uri(), "token")),
+        ):
             provision = runner._provision_workspace(
-                workspace=workspace, repo=tmp_path.as_uri(), gate=False
+                workspace=workspace, repo=tmp_path.as_uri(), gate=True
             )
         seed.assert_not_called()
         assert provision.host_dir == workspace
@@ -502,7 +504,7 @@ class TestAgentRunner:
         assert "Toad available at: https://toad.example/a?b&c" in capsys.readouterr().out
 
     def test_run_tool_in_a_mounted_workspace(self, tmp_path: Path) -> None:
-        """A tool gets the branch and the mount, quoted arguments, and is followed to its end."""
+        """A workspace-only tool gets its mount but no Git changes, and is followed to its end."""
         sandbox = _mock_sandbox()
         runner = AgentRunner(sandbox=sandbox)
 
@@ -521,7 +523,7 @@ class TestAgentRunner:
             )
 
         spec = sandbox.run.call_args[0][0]
-        assert spec.env["GIT_BRANCH"] == "feat/x"
+        assert spec.env["GIT_BRANCH"] == ""
         assert (tmp_path, "/workspace") in [(v.host_path, v.container_path) for v in spec.volumes]
         assert spec.command[-1].endswith("coderabbit --base 'my branch'")
         follow.assert_called_once_with(cname, timeout=90.0)
@@ -1730,16 +1732,16 @@ class TestGateIntegration:
         ):
             runner.run_headless(
                 "claude",
-                "git@github.com:user/repo.git",
+                None,
                 prompt="test",
                 gate=False,
                 follow=False,
             )
 
         mock_gate.assert_not_called()
-        # CODE_REPO should be the raw URL
+        # A gate-disabled run has no implicit repository initialization.
         spec = sandbox.run.call_args[0][0]
-        assert spec.env.get("CODE_REPO") == "git@github.com:user/repo.git"
+        assert spec.env["CODE_REPO"] == ""
 
     def test_tool_mode_gate_token_reaches_supervisor(self) -> None:
         """Tool-mode (sidecar) runs also wire the minted gate token into the

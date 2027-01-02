@@ -343,17 +343,17 @@ def assemble_container_env(
     env["HUMAN_GIT_NAME"] = spec.human_name
     env["HUMAN_GIT_EMAIL"] = spec.human_email
 
-    # 5. Branch
-    if spec.branch:
-        env["GIT_BRANCH"] = spec.branch
-
-    # 6. Repo URLs
-    if spec.initial_clone:
-        env["TEROK_INITIAL_CLONE"] = "1"
-    if spec.code_repo:
-        env["CODE_REPO"] = spec.code_repo
-    if spec.clone_from:
-        env["CLONE_FROM"] = spec.clone_from
+    # 5–6. Git setup belongs to this launch, never to inherited image defaults.
+    env.update(
+        {
+            "GIT_BRANCH": spec.branch or "",
+            "CODE_REPO": spec.code_repo or "",
+            "CLONE_FROM": spec.clone_from or "",
+            "TEROK_INITIAL_CLONE": "1" if spec.initial_clone else "0",
+            "GATE_REMOTE_URL": "",
+            "EXTERNAL_REMOTE_URL": "",
+        }
+    )
 
     # 7. Workspace volume — only the host-mounted cell needs one; the
     #    in-container workspace is just the writable layer at /workspace.

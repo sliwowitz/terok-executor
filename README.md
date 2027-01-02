@@ -153,3 +153,8 @@ or deleted by the runner. SELinux relabeling is **off** by default: add `z`
 (shared) or `Z` (private) deliberately, because even a read-only relabel changes
 host metadata. Nested mounts are ordered parent-first; duplicate destinations
 and mounts obscuring managed runtime or agent channels are rejected.
+
+Repository initialization is a Gate facility. A repository argument requests
+Gate-backed Git setup; `--workspace` alone does not. `--no-gate` never falls
+back to cloning upstream directly. The Python runner accepts the same selection
+through `workspace` and typed `volumes` (`VolumeSpec`) arguments.

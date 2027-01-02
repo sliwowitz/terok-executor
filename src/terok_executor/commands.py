@@ -183,10 +183,9 @@ def _handle_run(
 
     # Bare ``run <agent>`` works on an isolated clone of the current repo;
     # with --workspace the mounted directory's own content is the default.
-    if repo is None and workspace is None:
-        repo = "."
-
     effective_gate = gate and not no_gate
+    if repo is None and workspace is None and effective_gate:
+        repo = "."
     runner = AgentRunner(base_image=base, family=family, cfg=cfg)
     resolved_shared_dir = Path(shared_dir) if shared_dir else None
     common: dict = {
@@ -265,10 +264,9 @@ def _handle_run_tool(
 
     # Same default policy as ``run``: bare invocation works on an isolated
     # clone of the current repo; --workspace brings its own content.
-    if repo is None and workspace is None:
-        repo = "."
-
     effective_gate = gate and not no_gate
+    if repo is None and workspace is None and effective_gate:
+        repo = "."
     runner = AgentRunner(base_image=base, family=family, cfg=cfg)
     cname = runner.run_tool(
         tool,

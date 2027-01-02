@@ -144,3 +144,20 @@ def test_typed_bind_cannot_hide_managed_config_via_alternate_spelling(tmp_path: 
     binds = HostBindings(volumes=(VolumeSpec(tmp_path, f"/{_DATA}"),))
     with pytest.raises(ValueError, match="overlaps managed"):
         binds.apply([VolumeSpec(tmp_path, f"{_DATA}/agent-config")])
+
+
+def test_cli_without_gate_does_not_assign_current_repo() -> None:
+    """No Gate means no implicit request to initialize the current repository."""
+    from unittest.mock import patch
+
+    from terok_executor.commands import _handle_run
+
+    with (
+        patch("terok_executor.commands._setup_verdict_or_exit"),
+        patch("terok_executor.commands._preflight_or_exit", return_value=True),
+        patch("terok_executor.container.runner.AgentRunner") as runner,
+    ):
+        _handle_run(agent="codex", interactive=True, no_gate=True)
+    call = runner.return_value.run_interactive.call_args
+    assert call.args == ("codex", None)
+    assert not call.kwargs["gate"]
