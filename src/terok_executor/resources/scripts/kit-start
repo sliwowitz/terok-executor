@@ -22,7 +22,9 @@ CREDENTIAL_MODE = re.compile(r"SBX_CRED_[A-Z0-9_]+_MODE")
 
 def main() -> None:
     """Apply declared files each boot, install once, then run ordered startup hooks."""
-    lifecycle = json.loads(PLAN.read_text())["lifecycle"]
+    stage = json.loads(PLAN.read_text())
+    lifecycle = stage["lifecycle"]
+    image_env = stage.get("env", {})
     guest = account("agent")
     for entry in lifecycle["files"]:
         try:
@@ -30,11 +32,11 @@ def main() -> None:
         except OSError as exc:
             raise RuntimeError(f"{origin(entry)}: file setup failed: {exc.strerror}") from exc
     if not INSTALLED.exists():
-        run_hooks(lifecycle["install"], default_user="0")
+        run_hooks(lifecycle["install"], default_user="0", image_env=image_env)
         INSTALLED.touch()
         if os.geteuid() == 0:
             os.chown(INSTALLED, guest.pw_uid, guest.pw_gid)
-    run_hooks(lifecycle["startup"], default_user="agent")
+    run_hooks(lifecycle["startup"], default_user="agent", image_env=image_env)
 
 
 def account(user: str) -> pwd.struct_passwd:
@@ -62,7 +64,7 @@ def write_file(entry: dict, guest: pwd.struct_passwd) -> None:
     path.chmod(int(entry.get("mode", "0644"), 8))
 
 
-def run_hooks(hooks: list[dict], *, default_user: str) -> None:
+def run_hooks(hooks: list[dict], *, default_user: str, image_env: dict | None = None) -> None:
     """Run each selected hook separately; a failure stops boot and names its source."""
     for hook in hooks:
         try:
@@ -81,7 +83,7 @@ def run_hooks(hooks: list[dict], *, default_user: str) -> None:
             print(f">> Kit hook {origin(hook)}", flush=True)
             result = subprocess.run(  # nosec B603 - operator-selected Kit argv runs inside the guest
                 hook["command"],
-                env=hook_env(hook, user),
+                env=hook_env(hook, user, image_env=image_env),
                 cwd=user.pw_dir,
                 stdin=subprocess.DEVNULL,
                 check=False,
@@ -93,19 +95,24 @@ def run_hooks(hooks: list[dict], *, default_user: str) -> None:
             raise RuntimeError(f"{origin(hook)}: {exc}") from exc
 
 
-def hook_env(hook: dict, user: pwd.struct_passwd) -> dict[str, str]:
-    """Supply only the supported sandbox inputs, never the workload's credential env.
+def hook_env(
+    hook: dict, user: pwd.struct_passwd, *, image_env: dict | None = None
+) -> dict[str, str]:
+    """Use declared composed-image inputs, not the workload's credential environment.
 
-    This prototype exposes workspace and unbound credential modes. Other optional
-    facilities (for example an MCP gateway) remain absent, even when requested.
-    PATH is the guest platform baseline; HOME belongs to the hook's chosen account.
+    HOME follows the selected hook account, even during root bootstrap. Workspace
+    placement is the one runtime-owned input; credential modes remain unbound.
+    Other declared names are read only from the host-resolved image/create payload.
     """
-    env = {"PATH": HOOK_PATH, "HOME": user.pw_dir}
+    image_env = image_env or {}
+    env = {"PATH": image_env.get("PATH", HOOK_PATH), "HOME": user.pw_dir}
     for name in hook.get("env", []):
         if name == "WORKSPACE_DIR":
             env[name] = os.environ.get("REPO_ROOT") or WORKSPACE
         elif CREDENTIAL_MODE.fullmatch(name):
             env[name] = "none"
+        elif name not in {"HOME", "CODEX_HOME"} and name in image_env:
+            env[name] = image_env[name]
     return env
 
 

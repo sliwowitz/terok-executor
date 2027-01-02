@@ -183,3 +183,32 @@ def test_agent_role_resolves_selected_image_account(monkeypatch):
     monkeypatch.setattr(module.pwd, "getpwuid", numeric)
     module.account("0")
     numeric.assert_called_once_with(0)
+
+
+def test_declared_image_values_never_come_from_inherited_runtime_environment(
+    lifecycle, monkeypatch
+):
+    """A runtime secret cannot shadow composed inputs, even when the hook names its key."""
+    module, home, user = lifecycle
+    monkeypatch.setenv("KIT_SETTING", "runtime-secret")
+    monkeypatch.setenv("RUNTIME_ONLY", "another-secret")
+    stage_env = {"KIT_SETTING": "declared-value", "PATH": "/image/bin", "HOME": "/wrong-home"}
+    hook = _hook("true", env=["KIT_SETTING", "RUNTIME_ONLY", "HOME"])
+    assert module.hook_env(hook, user, image_env=stage_env) == {
+        "PATH": "/image/bin",
+        "HOME": str(home),
+        "KIT_SETTING": "declared-value",
+    }
+
+
+def test_stage_environment_reaches_install_and_startup_hooks(lifecycle, monkeypatch):
+    """Both phases use the resolved payload rather than the enclosing process env."""
+    module, home, _ = lifecycle
+    monkeypatch.setenv("KIT_SETTING", "runtime-secret")
+    hook = _hook('printf "%s\\n" "$KIT_SETTING" >> "$HOME/trace"', env=["KIT_SETTING"])
+    _plan(module, install=[hook], startup=[hook])
+    stage = json.loads(module.PLAN.read_text())
+    stage["env"] = {"KIT_SETTING": "image-value", "PATH": module.HOOK_PATH}
+    module.PLAN.write_text(json.dumps(stage))
+    module.main()
+    assert (home / "trace").read_text().splitlines() == ["image-value", "image-value"]
