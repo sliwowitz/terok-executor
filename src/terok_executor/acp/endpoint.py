@@ -11,7 +11,22 @@ status earlier in its startup than it imports the roster.
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from enum import StrEnum
+
+
+@dataclass(frozen=True)
+class AcpEndpoint:
+    """One resolved adapter command, without model discovery or a host daemon.
+
+    ``env`` is a process-only overlay on the running guest's environment.
+    The command is already resolved by its authoring-format interpreter;
+    callers must not append legacy wrappers or synthesize model names.
+    """
+
+    command: tuple[str, ...]
+    env: dict[str, str] = field(default_factory=dict)
+    protocol_version: int = 1
 
 
 class ACPEndpointStatus(StrEnum):

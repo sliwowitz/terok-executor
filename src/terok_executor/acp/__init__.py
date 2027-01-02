@@ -1,7 +1,12 @@
 # SPDX-FileCopyrightText: 2026 Jiri Vyskocil
 # SPDX-License-Identifier: Apache-2.0
 
-"""Per-task host-side ACP (Agent Client Protocol) aggregator.
+"""Direct declared ACP endpoints and the native per-task ACP aggregator.
+
+[`connect_acp`][terok_executor.acp.direct.connect_acp] runs one complete
+Kit adapter command in an existing guest without model probing or a daemon.
+[`AcpPathMap`][terok_executor.acp.paths.AcpPathMap] translates only explicitly
+shared trees; host filesystem and terminal callbacks remain disabled.
 
 Bridges a single ACP client (Zed, Toad, …) to one of several
 in-container agents (claude, codex, copilot, …) by namespacing models
@@ -53,11 +58,13 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from .daemon import acp_socket_is_live as acp_socket_is_live
-    from .endpoint import ACPEndpointStatus as ACPEndpointStatus
+    from .direct import connect_acp as connect_acp
+    from .endpoint import AcpEndpoint as AcpEndpoint, ACPEndpointStatus as ACPEndpointStatus
+    from .paths import AcpPathBinding as AcpPathBinding, AcpPathMap as AcpPathMap
     from .roster import list_authenticated_agents as list_authenticated_agents
 
-#: Public symbol → defining submodule.  Only the three names the host
-#: CLI re-exports through ``terok_executor`` live here; the protocol
+#: Public symbol → defining submodule. Direct attach and the host's discovery
+#: exports live here; the native aggregation protocol
 #: machinery ([`ACPRoster`][terok_executor.acp.roster.ACPRoster],
 #: [`ACPProxy`][terok_executor.acp.proxy.ACPProxy], the probe/cache
 #: types) is internal — import it from its submodule when you need it.
@@ -67,7 +74,11 @@ if TYPE_CHECKING:
 #: pull in when a session is actually served.
 _LAZY: dict[str, str] = {
     "ACPEndpointStatus": ".endpoint",
+    "AcpEndpoint": ".endpoint",
+    "AcpPathBinding": ".paths",
+    "AcpPathMap": ".paths",
     "acp_socket_is_live": ".daemon",
+    "connect_acp": ".direct",
     "list_authenticated_agents": ".roster",
 }
 

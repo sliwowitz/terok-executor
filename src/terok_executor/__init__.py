@@ -55,10 +55,15 @@ if TYPE_CHECKING:
     # re-export (the ``py.typed`` contract for downstream consumers).
     from ._tree import COMMANDS as COMMANDS
     from .acp import (
+        AcpEndpoint as AcpEndpoint,
         ACPEndpointStatus as ACPEndpointStatus,
+        AcpPathBinding as AcpPathBinding,
+        AcpPathMap as AcpPathMap,
         acp_socket_is_live as acp_socket_is_live,
+        connect_acp as connect_acp,
         list_authenticated_agents as list_authenticated_agents,
     )
+    from .acp.kit import KIT_LABEL as KIT_LABEL, acp_from_labels as acp_from_labels
     from .commands import COMMANDS as AGENT_COMMANDS  # noqa: F401 - renamed re-export
     from .config_schema import (
         ExecutorConfigView as ExecutorConfigView,
@@ -151,8 +156,14 @@ if TYPE_CHECKING:
 _LAZY: dict[str, str] = {
     # ACP host-proxy (per-task multi-agent aggregator)
     "ACPEndpointStatus": ".acp",
+    "AcpEndpoint": ".acp",
+    "AcpPathBinding": ".acp",
+    "AcpPathMap": ".acp",
     "acp_socket_is_live": ".acp",
+    "connect_acp": ".acp",
     "list_authenticated_agents": ".acp",
+    "KIT_LABEL": ".acp.kit",
+    "acp_from_labels": ".acp.kit",
     # Provider registry + behaviour
     "AGENTS": ".provider.providers",
     "Agent": ".provider.providers",
@@ -242,7 +253,13 @@ _LAZY: dict[str, str] = {
 _BOOTSTRAP_FREE = frozenset(
     {
         "ACPEndpointStatus",
+        "AcpEndpoint",
+        "AcpPathBinding",
+        "AcpPathMap",
+        "KIT_LABEL",
+        "acp_from_labels",
         "acp_socket_is_live",
+        "connect_acp",
         "list_authenticated_agents",
         "providers_config_dir",
         "CLAUDE_OAUTH_UNROUTED_ENV",
