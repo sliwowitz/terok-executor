@@ -326,6 +326,7 @@ class RawInstall(StrictModel):
     """``install:`` — Dockerfile fragments emitted into the L1 image."""
 
     depends_on: StrOrStrList = Field(default_factory=list)
+    integration: str = ""
     run_as_root: str = ""
     run_as_dev: str = ""
 
@@ -333,6 +334,7 @@ class RawInstall(StrictModel):
         """Project to a runtime [`InstallSpec`][terok_executor.roster.types.InstallSpec]."""
         return InstallSpec(
             depends_on=tuple(self.depends_on),
+            integration=self.integration,
             run_as_root=self.run_as_root or "",
             run_as_dev=self.run_as_dev or "",
         )

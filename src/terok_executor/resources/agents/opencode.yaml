@@ -62,7 +62,7 @@ mounts:
 install:
   # opencode-provider/-acp/-toad are wrappers used by both OpenCode itself
   # and by every kind:opencode agent (blablador, kisski) via symlinks.
-  run_as_root: |
+  integration: |
     RUN set -eux; \
         cp /tmp/terok-scripts/opencode-provider /usr/local/bin/opencode-provider; \
         cp /tmp/terok-scripts/opencode-provider-acp /usr/local/bin/opencode-provider-acp; \

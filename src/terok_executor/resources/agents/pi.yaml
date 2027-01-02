@@ -69,7 +69,7 @@ mounts:
     label: Pi config
 
 install:
-  run_as_root: |
+  integration: |
     RUN set -eux; \
         install -m 0644 /tmp/terok-scripts/pi-env.sh \
                 /etc/profile.d/pi-env.sh; \

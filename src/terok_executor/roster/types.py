@@ -170,6 +170,9 @@ class InstallSpec:
     depends_on: tuple[str, ...] = ()
     """Other roster entries this install requires (e.g. ``blablador → opencode``)."""
 
+    integration: str = ""
+    """Root instrumentation required even when a Kit supplies the binary."""
+
     run_as_root: str = ""
     """Dockerfile fragment emitted in the root section of the L1 image."""
 

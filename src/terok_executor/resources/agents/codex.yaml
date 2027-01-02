@@ -97,7 +97,7 @@ auth:
 install:
   # ``openssl`` makes the certificate for the vault's TLS bridge, which only
   # Codex uses — so only a Codex image carries it.
-  run_as_root: |
+  integration: |
     {% if family == "deb" %}
     RUN set -eux; \
         apt-get update; \

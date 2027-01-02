@@ -68,7 +68,7 @@ auth:
 install:
   # /etc/claude-code is the managed-config directory for per-task permission
   # mode; init-ssh-and-repo.sh writes here when TEROK_UNRESTRICTED=1.
-  run_as_root: |
+  integration: |
     RUN set -eux; \
         cp /tmp/terok-scripts/terok-claude-acp /usr/local/bin/terok-claude-acp; \
         chmod +x /usr/local/bin/terok-claude-acp; \

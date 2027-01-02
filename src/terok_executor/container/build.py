@@ -60,9 +60,12 @@ from typing import Any
 from jinja2 import BaseLoader, Environment
 from terok_util import GuestIdentity, find_host_tool, podman_pull_always_args, require_host_tool
 
-from terok_executor.guest import DEFAULT_GUEST, image_guest
+from terok_executor.guest import DEFAULT_GUEST, KIT_GUEST, image_guest
+from terok_executor.kits import KitPlan
 from terok_executor.roster.storage import AGENTS_LABEL as AGENTS_LABEL, STORAGE_GENERATIONS_LABEL
 from terok_executor.task_files import INPUTS_PROTOCOL, INPUTS_PROTOCOL_LABEL
+
+from .kit_build import kit_environment, kit_key, plan_image, stage_kit
 
 # ── Vocabulary ──
 
@@ -252,16 +255,54 @@ class ImageBuilder:
     user: str | dict[str, Any] | None = None
     """Explicit image account; otherwise use the base's supported default."""
 
+    kit: str | None = None
+    """A trusted local Kit set/mixin or the bundled codex selection."""
+
+    experimental: bool = False
+    """Explicit opt-in required before resolving or launching Kit content."""
+
+    @classmethod
+    def configured(cls, base_image: str, family: str | None = None) -> ImageBuilder:
+        """Use host image defaults in the standalone executor."""
+        from terok_util import read_config_top_level
+
+        from terok_executor.config_schema import ExecutorConfigView
+
+        return cls(
+            base_image,
+            family,
+            ExecutorConfigView.image_user(),
+            ExecutorConfigView.image_kit(),
+            read_config_top_level("experimental") is True,
+        )
+
+    @staticmethod
+    def configured_agents() -> str | tuple[str, ...]:
+        """Resolve standalone build and preflight selection from a single host setting."""
+        from terok_executor.config_schema import ExecutorConfigView
+        from terok_executor.roster import AgentRoster
+
+        return AgentRoster.parse_selection(ExecutorConfigView.image_agents() or "all")
+
+    def configured_l1_tag(self) -> str:
+        """Check the selected build's tag, not a stale or absent auth alias."""
+        from terok_executor.roster import AgentRoster
+
+        return self.l1_tag(AgentRoster.shared().resolve_selection(self.configured_agents()))
+
     @property
     def guest(self) -> GuestIdentity:
         """Resolve the same account for build, cache selection and upper layers."""
+        if self.kit and self.user is None:
+            return KIT_GUEST
         return image_guest(self.base_image, self.user)
 
-    def _variant(self, tag: str) -> str:
+    def _variant(self, tag: str, *, kit: str | None = None) -> str:
         """Never reuse an image built for a different account."""
-        if self.guest == DEFAULT_GUEST:
+        if self.guest == DEFAULT_GUEST and not kit:
             return tag
-        digest = hashlib.sha256(json.dumps(self.guest.labels()).encode()).hexdigest()[:12]
+        inputs = [tag, self.guest.labels(), kit_key(kit) if kit else None]
+        digest = hashlib.sha256(json.dumps(inputs).encode()).hexdigest()[:12]
         repo, version = tag.rsplit(":", 1)
         return f"{repo}:{version[:115]}-{digest}"
 
@@ -284,6 +325,8 @@ class ImageBuilder:
             self.base_image,
             family=self.family,
             user=self.user,
+            kit=self.kit,
+            experimental=self.experimental,
             agents=agents,
             rebuild=rebuild,
             full_rebuild=full_rebuild,
@@ -303,7 +346,7 @@ class ImageBuilder:
         return build_sidecar_image(
             self.base_image,
             family=self.family,
-            user=self.user,
+            user=vars(self.guest) if self.kit else self.user,
             tool_name=tool_name,
             rebuild=rebuild,
             full_rebuild=full_rebuild,
@@ -312,6 +355,8 @@ class ImageBuilder:
 
     def ensure_default_l1(self, agents: str | tuple[str, ...] = "all") -> str:
         """Return the default-alias L1 tag, building the default L1 if absent."""
+        if self.kit:
+            return self.build_base(agents=agents, tag_as_default=True).l1
         return ensure_default_l1(self.base_image, family=self.family, user=self.user, agents=agents)
 
     # ── Tag computation (instance — anchored on self.base_image) ────
@@ -328,7 +373,7 @@ class ImageBuilder:
 
     def l1_tag(self, agents: tuple[str, ...] | None = None) -> str:
         """L1 image tag for *agents* under ``self.base_image`` (alias when ``None``)."""
-        return self._variant(l1_image_tag(self.base_image, agents))
+        return self._variant(l1_image_tag(self.base_image, agents), kit=self.kit)
 
     # ── Templates ────────────────────────────────────────
 
@@ -338,6 +383,21 @@ class ImageBuilder:
         Instance-bound because L0 is anchored on ``self.base_image``.
         """
         return render_l0(self.base_image, family=self._family, guest=self.guest)
+
+    def render_cli(self, agents: str | tuple[str, ...] = "all") -> str:
+        """Preview L1 without fetching an untrusted remote descriptor for a status check."""
+        from terok_executor.roster import AgentRoster
+
+        if isinstance(agents, str):
+            agents = AgentRoster.parse_selection(agents)
+        if self.kit:
+            selection = AgentRoster.shared().resolve_selection(agents)
+            return (
+                f"# Experimental Kit L1, resolved only at build: {kit_key(self.kit)}\n"
+                f"# Native contributions: {','.join(selection)}\n"
+                f"FROM {self.l0_tag}\n"
+            )
+        return render_l1(self.l0_tag, family=self._family, guest=self.guest, agents=agents)
 
     @staticmethod
     def render_l1(
@@ -579,6 +639,8 @@ def build_base_images(
     base_image: str = DEFAULT_BASE_IMAGE,
     *,
     user: str | dict[str, Any] | None = None,
+    kit: str | None = None,
+    experimental: bool = False,
     family: str | None = None,
     agents: str | tuple[str, ...] = "all",
     rebuild: bool = False,
@@ -623,6 +685,8 @@ def build_base_images(
     """
     from terok_executor.roster import AgentRoster
 
+    if kit and not experimental:
+        raise ValueError("image.kit requires experimental: true")
     _validate_build_dir(build_dir)
     _check_podman()
 
@@ -630,7 +694,7 @@ def build_base_images(
     roster = AgentRoster.shared()
     selected = roster.resolve_selection(agents)
 
-    builder = ImageBuilder(base_image, family, user)
+    builder = ImageBuilder(base_image, family, user, kit, experimental)
     l0_tag = builder.l0_tag
     l1_tag = builder.l1_tag(selected)
     l1_alias = builder.l1_tag()
@@ -656,6 +720,11 @@ def build_base_images(
 
     fam = detect_family(base_image, override=family)
 
+    plan = plan_image(kit, builder.guest) if kit else None
+    if plan:
+        # Supply native integration snippets even when the Kit brings the
+        # executable and image.agents only names additional tools.
+        selected = tuple(sorted(set(selected) | (plan.provides.keys() & roster.installs.keys())))
     # Prepare build context in a safe directory
     import tempfile
 
@@ -665,6 +734,7 @@ def build_base_images(
     try:
         try:
             prepare_build_context(context, guest=builder.guest)
+            labels = stage_kit(context, plan) if plan else None
             stage_help_fragments(context / "help.d", selected)
             stage_agent_facts(context / "agent-protocols.json", selected)
             stage_provider_protocols(context / "provider-protocols.json", selected)
@@ -676,7 +746,12 @@ def build_base_images(
             (context / "L0.Dockerfile").write_text(builder.render_l0())
             (context / "L1.cli.Dockerfile").write_text(
                 render_l1(
-                    l0_tag, family=fam, guest=builder.guest, agents=selected, cache_bust=cache_bust
+                    l0_tag,
+                    family=fam,
+                    guest=builder.guest,
+                    agents=selected,
+                    cache_bust=cache_bust,
+                    plan=plan,
                 )
             )
         except OSError as exc:
@@ -705,6 +780,7 @@ def build_base_images(
             dockerfile=context / "L1.cli.Dockerfile",
             context_dir=context,
             target_tag=l1_tag,
+            labels=labels,
             extra_tags=extra_tags,
             build_args={"BASE_IMAGE": l0_tag, "AGENT_CACHE_BUST": cache_bust},
             no_cache=full_rebuild,
@@ -892,15 +968,14 @@ def render_l0(
     """
     base_image = _normalize_base_image(base_image)
     fam = detect_family(base_image, override=family)
+    previous = image_guest(base_image)
     return _render_template(
         "l0.dev.Dockerfile.template",
         {
             "BASE_IMAGE": base_image,
             "family": fam,
-            "guest": guest or image_guest(base_image),
-            "previous": image_guest(base_image)
-            if image_guest(base_image) != DEFAULT_GUEST
-            else None,
+            "guest": guest or previous,
+            "previous": previous if previous != DEFAULT_GUEST else None,
         },
     )
 
@@ -908,6 +983,7 @@ def render_l0(
 def render_l1(
     l0_image: str,
     *,
+    plan: KitPlan | None = None,
     guest: GuestIdentity = DEFAULT_GUEST,
     family: str,
     agents: tuple[str, ...] | str = "all",
@@ -935,15 +1011,17 @@ def render_l1(
     installs = roster.installs
     generations = roster.storage_generations
 
+    supplied = plan.provides if plan else {}
     root_snippets = [
-        _render_snippet(installs[n].run_as_root, family, guest)
+        _render_snippet(snippet, family, guest)
         for n in selected
-        if installs[n].run_as_root
+        for snippet in (installs[n].integration, "" if n in supplied else installs[n].run_as_root)
+        if snippet
     ]
     dev_snippets = [
         _render_snippet(installs[n].run_as_dev, family, guest)
         for n in selected
-        if installs[n].run_as_dev
+        if n not in supplied and installs[n].run_as_dev
     ]
 
     return _render_template(
@@ -954,6 +1032,8 @@ def render_l1(
             "AGENT_CACHE_BUST": cache_bust,
             "bridge_install": _BRIDGE_INSTALL,
             "family": family,
+            "kit": plan,
+            "kit_env": kit_environment(plan) if plan else {},
             "install_root_snippets": root_snippets,
             "install_dev_snippets": dev_snippets,
             "installed_agents_csv": ",".join(selected),

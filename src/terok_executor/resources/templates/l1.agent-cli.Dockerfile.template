@@ -1,5 +1,8 @@
 # syntax=docker/dockerfile:1
 ARG BASE_IMAGE=terok-l0:latest
+{% if kit %}{% for source in kit.sources %}
+FROM {{ source }} AS kit{{ loop.index }}
+{% endfor %}{% endif %}
 FROM ${BASE_IMAGE}
 
 {% if family == "deb" -%}
@@ -19,7 +22,7 @@ RUN set -eux; \
     apt-get install -y --no-install-recommends \
             curl ca-certificates gnupg \
             python-is-python3 python3 python3-pip python3-venv \
-            nodejs fd-find jq unzip wget socat; \
+            nodejs fd-find jq unzip wget {% if kit %}util-linux {% endif %}socat; \
     rm -rf /var/lib/apt/lists/*
 {%- else -%}
 RUN set -eux; \
@@ -27,7 +30,7 @@ RUN set -eux; \
     dnf install -y --setopt=install_weak_deps=False \
             curl ca-certificates gnupg2 \
             python3 python3-pip \
-            nodejs fd-find jq unzip wget socat; \
+            nodejs fd-find jq unzip wget {% if kit %}util-linux {% endif %}socat; \
     dnf clean all
 {%- endif %}
 
@@ -131,6 +134,37 @@ RUN mkdir -p "$NPM_CONFIG_PREFIX" && npm config set prefix "$NPM_CONFIG_PREFIX"
 
 # Drop the staged scripts dir and stamp the in-container manifest.
 USER root
+{% if kit %}
+# Mixin files only: the workload retains its own user, init and working directory.
+{% for source in kit.sources %}
+COPY --from=kit{{ loop.index }} / /
+{% endfor %}
+COPY kit.json /usr/local/lib/terok/kit.json
+RUN set -eu; \
+    command -v flock; \
+    test "$(printf '%s\n' 2.17 "$(getconf GNU_LIBC_VERSION | cut -d' ' -f2)" | sort -V | head -n1)" = 2.17; \
+    install -m 0755 /tmp/terok-scripts/kit-start /usr/local/lib/terok/kit-start; \
+    install -d -o {{ guest.uid }} -g {{ guest.gid }} /var/lib/terok/kit-state; \
+    chown -R {{ guest.uid }}:{{ guest.gid }} {{ guest.home }}; \
+    test "$(id -u {{ guest.name }})" = {{ guest.uid }}; \
+    test "$(id -g {{ guest.name }})" = {{ guest.gid }}; \
+    test "$(getent passwd {{ guest.name }} | cut -d: -f6)" = {{ guest.home }}
+{% if "codex" in kit.provides %}
+# Route shell, direct and ACP invocations through the same task adapter.
+RUN set -eu; \
+    real="$(readlink -f /usr/local/bin/codex)"; \
+    test -x "$real"; \
+    test "$real" != /usr/local/bin/codex; \
+    ln -s "$real" /usr/local/lib/terok/codex-real; \
+    rm /usr/local/bin/codex; \
+    install -m 0755 /tmp/terok-scripts/kit-codex /usr/local/bin/codex; \
+    ln -sf /usr/local/bin/codex {{ guest.home }}/.local/bin/codex; \
+    install -d -o {{ guest.uid }} -g {{ guest.gid }} /var/lib/terok/codex
+{% endif %}
+{% for name,value in kit_env.items() %}
+ENV {{ name }}={{ value }}
+{% endfor %}
+{% endif %}
 RUN rm -rf /tmp/terok-scripts && \
     mkdir -p /etc/terok && \
     printf 'TEROK_INSTALLED_AGENTS=%s\n' '{{ installed_agents_csv }}' > {{ installed_env_path }}

@@ -83,7 +83,7 @@ auth:
   api_key_hint: "Vibe plan key: https://chat.mistral.ai/code/extensions?focus=key (pay-as-you-go API key: https://console.mistral.ai/api-keys)"
 
 install:
-  run_as_root: |
+  integration: |
     RUN set -eux; \
         cp /tmp/terok-scripts/terok-vibe-session.py /usr/local/share/terok/; \
         cp /tmp/terok-scripts/terok-vibe-acp /usr/local/bin/terok-vibe-acp; \

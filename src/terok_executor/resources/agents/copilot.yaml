@@ -26,7 +26,7 @@ capabilities:
   log_format: plain
 
 install:
-  run_as_root: |
+  integration: |
     RUN set -eux; \
         cp /tmp/terok-scripts/terok-copilot-acp /usr/local/bin/terok-copilot-acp; \
         chmod +x /usr/local/bin/terok-copilot-acp

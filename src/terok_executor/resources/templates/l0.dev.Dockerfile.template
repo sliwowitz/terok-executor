@@ -70,6 +70,9 @@ RUN dnf install -y --setopt=install_weak_deps=False \
 RUN set -eu; \
     if id {{ previous.name }} >/dev/null 2>&1 && ! id {{ guest.name }} >/dev/null 2>&1; then \
         test "$(id -u {{ previous.name }})" = {{ guest.uid }}; \
+        if [ "$(getent group {{ guest.gid }} | cut -d: -f1)" = {{ previous.name }} ] && ! getent group {{ guest.name }} >/dev/null; then \
+            groupmod -n {{ guest.name }} {{ previous.name }}; \
+        fi; \
         usermod -l {{ guest.name }} -d {{ guest.home }} {{ previous.name }}; \
         if [ -d {{ previous.home }} ] && [ ! -e {{ guest.home }} ]; then \
             mkdir -p "$(dirname {{ guest.home }})"; \

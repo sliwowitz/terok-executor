@@ -22,7 +22,7 @@ ecosystem set.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -43,6 +43,12 @@ class RawImageSection(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     base_image: str = Field(default="fedora:44", description="Base container image for builds")
+    user: str | dict[str, Any] | None = Field(
+        default=None, description="Guest login, or a mapping of name, home, uid and gid"
+    )
+    kit: str | None = Field(
+        default=None, description="Experimental: codex or a local v3 Kit YAML file"
+    )
     family: Literal["deb", "rpm"] | None = Field(
         default=None,
         description=(
@@ -91,6 +97,20 @@ class ExecutorConfigView(SandboxConfigView):
     model_config = ConfigDict(extra="allow")
 
     image: RawImageSection = Field(default_factory=RawImageSection)
+
+    @staticmethod
+    def image_user() -> str | dict[str, Any] | None:
+        """Return the host's default image account declaration."""
+        from terok_util import read_config_section
+
+        return read_config_section("image").get("user")
+
+    @staticmethod
+    def image_kit() -> str | None:
+        """Return the host's optional Kit selection."""
+        from terok_util import read_config_section
+
+        return read_config_section("image").get("kit")
 
     @staticmethod
     def image_agents() -> str | None:

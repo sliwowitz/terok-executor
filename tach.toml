@@ -142,6 +142,9 @@ depends_on = [
 [[modules]]
 path = "terok_executor.container.build"
 depends_on = [
+    "terok_executor.config_schema",
+    "terok_executor.container.kit_build",
+    "terok_executor.kits",
     "terok_executor.guest",
     "terok_executor.task_files","terok_executor.roster", "terok_executor.roster.storage",
 ]
@@ -157,6 +160,7 @@ depends_on = [
 [[modules]]
 path = "terok_executor.container.env"
 depends_on = [
+    "terok_executor.container.kit_mounts",
     "terok_executor.guest",
     "terok_executor.bindings",
     "terok_executor.credentials.vendor_files",
@@ -225,6 +229,7 @@ depends_on = [
 [[modules]]
 path = "terok_executor.credentials.vault_config"
 depends_on = [
+    "terok_executor.guest",
     "terok_executor.integrations.sandbox",
     "terok_executor.paths",
     "terok_executor.vault_addr", "terok_executor.roster",
@@ -366,3 +371,11 @@ depends_on = []
 [[modules]]
 path = "terok_executor.guest"
 depends_on = []
+
+[[modules]]
+path = "terok_executor.container.kit_build"
+depends_on = ["terok_executor.guest", "terok_executor.kits"]
+
+[[modules]]
+path = "terok_executor.container.kit_mounts"
+depends_on = ["terok_executor.integrations.sandbox","terok_executor.bindings"]

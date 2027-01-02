@@ -39,6 +39,8 @@ def test_build_base_delegates_with_self_state() -> None:
         "fedora:44",
         family="rpm",
         user=None,
+        kit=None,
+        experimental=False,
         agents=("claude",),
         rebuild=True,
         full_rebuild=False,
