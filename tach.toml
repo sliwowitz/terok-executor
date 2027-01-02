@@ -87,6 +87,7 @@ depends_on = []
 [[modules]]
 path = "terok_executor.roster.loader"
 depends_on = [
+    "terok_executor.guest",
     "terok_executor.credentials.auth",
     "terok_executor.integrations.sandbox",
     "terok_executor.provider.providers",
@@ -141,6 +142,7 @@ depends_on = [
 [[modules]]
 path = "terok_executor.container.build"
 depends_on = [
+    "terok_executor.guest",
     "terok_executor.task_files","terok_executor.roster", "terok_executor.roster.storage",
 ]
 
@@ -155,6 +157,7 @@ depends_on = [
 [[modules]]
 path = "terok_executor.container.env"
 depends_on = [
+    "terok_executor.guest",
     "terok_executor.bindings",
     "terok_executor.credentials.vendor_files",
     "terok_executor.task_files",
@@ -177,6 +180,7 @@ depends_on = [
 [[modules]]
 path = "terok_executor.container.runner"
 depends_on = [
+    "terok_executor.guest",
     "terok_executor.bindings",
     "terok_executor.task_files",
     "terok_executor.sandbox",
@@ -210,6 +214,7 @@ depends_on = [
 [[modules]]
 path = "terok_executor.credentials.auth"
 depends_on = [
+    "terok_executor.guest",
     "terok_executor.credentials.vendor_files",
     "terok_executor.credentials.extractors",
     "terok_executor.integrations.sandbox",
@@ -254,6 +259,7 @@ depends_on = [
 [[modules]]
 path = "terok_executor.acp"
 depends_on = [
+    "terok_executor.guest",
     "terok_executor.container.build",
     "terok_executor.integrations.sandbox",
 ]
@@ -334,13 +340,29 @@ depends_on = [
 
 [[modules]]
 path = "terok_executor.task_files"
-depends_on = ["terok_executor.integrations.sandbox"]
+depends_on = [
+    "terok_executor.guest",
+    "terok_executor.integrations.sandbox",
+]
 
 [[modules]]
 path = "terok_executor.container.inject"
-depends_on = ["terok_executor.task_files", "terok_executor.integrations.sandbox"]
+depends_on = [
+    "terok_executor.guest",
+    "terok_executor.task_files",
+    "terok_executor.integrations.sandbox",
+]
 
 # Explicit operator-selected host bindings.
 [[modules]]
 path = "terok_executor.bindings"
 depends_on = ["terok_executor.integrations.sandbox"]
+
+# Declarative public Kit resolution, with no runtime or agent-registry dependency.
+[[modules]]
+path = "terok_executor.kits"
+depends_on = []
+
+[[modules]]
+path = "terok_executor.guest"
+depends_on = []

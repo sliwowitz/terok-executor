@@ -72,7 +72,7 @@ install:
     RUN set -eux; \
         cp /tmp/terok-scripts/terok-claude-acp /usr/local/bin/terok-claude-acp; \
         chmod +x /usr/local/bin/terok-claude-acp; \
-        mkdir -p /etc/claude-code && chown dev:dev /etc/claude-code
+        mkdir -p /etc/claude-code && chown {{ guest.uid }}:{{ guest.gid }} /etc/claude-code
   # The claude-agent-acp npm package backs the terok-claude-acp wrapper
   # (needed for ACP clients like Toad and Zed to drive Claude).
   run_as_dev: |

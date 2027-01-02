@@ -11,7 +11,7 @@
 # file is non-empty and the script launches sshd on TCP 22, reachable
 # from the host via the per-task port that podman's passt has
 # forwarded into the guest namespace (``ssh -p <host_port>
-# dev@127.0.0.1``).
+# {{ guest.name }}@127.0.0.1``).
 #
 # No systemd as PID 1 — the container CMD is bash + the init script —
 # so the launch is a plain ``sudo /usr/sbin/sshd -e`` (sshd
@@ -20,13 +20,16 @@
 
 ARG BASE_IMAGE={{ BASE_IMAGE }}
 FROM ${BASE_IMAGE}
+USER root
+{% for key, value in guest.labels().items() %}LABEL {{ key }}={{ value }}
+{% endfor %}
 
 ENV {% if family == "deb" %}DEBIAN_FRONTEND=noninteractive \
     {% endif %}REPO_ROOT="/workspace" \
     LANG="en_US.UTF-8" \
     LC_ALL="en_US.UTF-8" \
     LANGUAGE="en_US:en" \
-    USER="dev"
+    USER="{{ guest.name }}"
 
 # Basic dev tooling common to all projects.  ``tzdata`` is explicit on
 # both families so the runtime ``TZ`` env var — set from the host's
@@ -61,55 +64,52 @@ RUN dnf install -y --setopt=install_weak_deps=False \
     && dnf clean all
 {%- endif %}
 
+# Reuse the base account; an explicit change of a known login (e.g.
+# a Kit's agent) preserves its numeric identity and rootless ranges.
+{% if previous and previous != guest %}
+RUN set -eu; \
+    if id {{ previous.name }} >/dev/null 2>&1 && ! id {{ guest.name }} >/dev/null 2>&1; then \
+        test "$(id -u {{ previous.name }})" = {{ guest.uid }}; \
+        usermod -l {{ guest.name }} -d {{ guest.home }} {{ previous.name }}; \
+        if [ -d {{ previous.home }} ] && [ ! -e {{ guest.home }} ]; then \
+            mkdir -p "$(dirname {{ guest.home }})"; \
+            mv {{ previous.home }} {{ guest.home }}; \
+        fi; \
+        for f in /etc/subuid /etc/subgid; do \
+            if [ -f "$f" ]; then sed -i 's/^{{ previous.name }}:/{{ guest.name }}:/' "$f"; fi; \
+        done; \
+    fi
+{% endif %}
 RUN set -eux; \
-    uid_owner="$(getent passwd 1000 | cut -d: -f1 || true)"; \
-    if [ -n "$uid_owner" ] && [ "$uid_owner" != "dev" ]; then \
-      uid_home="$(getent passwd 1000 | cut -d: -f6)"; \
-      if getent group "$uid_owner" >/dev/null; then groupmod -n dev "$uid_owner" || true; fi; \
-      usermod -l dev "$uid_owner"; \
-      usermod -d /home/dev dev; \
-      # ``usermod -m`` moves the home with rename(2), which overlayfs \
-      # rejects (EXDEV) for lower-layer directories during image builds; \
-      # mv makes the same move via its copy+delete fallback instead. \
-      if [ -d "$uid_home" ] && [ "$uid_home" != "/home/dev" ] && [ ! -e /home/dev ]; then \
-        mkdir -p /home; \
-        mv "$uid_home" /home/dev; \
-      fi; \
-      # usermod -l / groupmod -n don't touch /etc/sub{u,g}id; rewrite \
-      # those entries so pre-configured rootless ranges (e.g. the podman \
-      # image's `podman:100000:65536`) keep working under the new name. \
-      for f in /etc/subuid /etc/subgid; do \
-        [ -f "$f" ] && sed -i "s/^${uid_owner}:/dev:/" "$f"; \
-      done; \
+    if ! id {{ guest.name }} >/dev/null 2>&1; then \
+        getent group {{ guest.gid }} || groupadd -g {{ guest.gid }} {{ guest.name }}; \
+        useradd -m -d {{ guest.home }} -u {{ guest.uid }} -g {{ guest.gid }} -s /bin/bash {{ guest.name }}; \
     fi; \
-    if ! getent group dev >/dev/null; then \
-      groupadd dev; \
-    fi; \
-    if ! id -u dev >/dev/null 2>&1; then \
-      useradd -m -u 1000 -g dev -s /bin/bash dev; \
-    fi; \
-    if [ "$(id -u dev)" != "1000" ]; then usermod -u 1000 dev; fi; \
-    echo 'dev ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/dev; \
-    chmod 0440 /etc/sudoers.d/dev; \
-    visudo -cf /etc/sudoers.d/dev; \
+    test "$(id -u {{ guest.name }})" = {{ guest.uid }}; \
+    test "$(id -g {{ guest.name }})" = {{ guest.gid }}; \
+    test "$(getent passwd {{ guest.name }} | cut -d: -f6)" = {{ guest.home }}; \
+    echo '{{ guest.name }} ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/{{ guest.name }}; \
+    chmod 0440 /etc/sudoers.d/{{ guest.name }}; \
+    visudo -cf /etc/sudoers.d/{{ guest.name }}; \
 {% if family == "rpm" %}    if [ "$(stat -c '%a' /etc/shadow)" = "0" ]; then \
         printf '%s\n' '#%PAM-1.0' \
-            'auth sufficient pam_succeed_if.so ruser = dev' \
+            'auth sufficient pam_succeed_if.so ruser = {{ guest.name }}' \
             'auth include system-auth' \
-            'account sufficient pam_succeed_if.so ruser = dev' \
+            'account sufficient pam_succeed_if.so ruser = {{ guest.name }}' \
             'account include system-auth' \
             'password include system-auth' \
             'session include system-auth' \
             > /etc/pam.d/sudo; \
     fi; \
-{% endif %}    mkdir -p /workspace /home/dev/.ssh /home/dev/.config; \
-    chown -R dev:dev /home/dev /workspace; \
-    chmod 700 /home/dev/.ssh; \
-    chmod 0777 /workspace
+{% endif %}    mkdir -p /workspace {{ guest.home }}/.ssh {{ guest.home }}/.config; \
+    chown -R {{ guest.uid }}:{{ guest.gid }} {{ guest.home }} /workspace; \
+    chmod 700 {{ guest.home }}/.ssh; \
+    chmod 0777 /workspace; \
+    echo {{ guest.name }} > /etc/terok-guest
 
 # ── sshd-on-TCP-22: structurally off unless authorized_keys is populated ───
 #
-# Pubkey-only sshd hardened down to the single ``dev`` account, no
+# Pubkey-only sshd hardened down to the single configured account, no
 # forwarding of any kind.  The trust file at
 # ``/etc/ssh/authorized_keys.d/terok`` ships **empty** — the live host
 # pubkey is bind-mounted in at task launch by terok, so the L0 image
@@ -130,7 +130,7 @@ RUN install -d -m 0755 /etc/ssh/sshd_config.d \
         'PermitEmptyPasswords no' \
         'KbdInteractiveAuthentication no' \
         'PubkeyAuthentication yes' \
-        'AllowUsers dev' \
+        'AllowUsers {{ guest.name }}' \
         'AllowAgentForwarding no' \
         'AllowTcpForwarding no' \
         'X11Forwarding no' \
@@ -151,6 +151,6 @@ RUN chmod +x /usr/local/bin/init-ssh-and-repo.sh
 # tmux config for persistent login sessions (prefix ^a, green status bar)
 COPY tmux/container-tmux.conf /etc/tmux.conf
 
-ENV HOME=/home/dev
-USER dev
+ENV HOME={{ guest.home }}
+USER {{ guest.name }}
 CMD ["init-ssh-and-repo.sh"]

@@ -15,6 +15,8 @@ from __future__ import annotations
 from pathlib import Path
 from unittest import mock
 
+from terok_util import GuestIdentity
+
 from terok_executor.container.build import (
     DEFAULT_BASE_IMAGE,
     ImageBuilder,
@@ -36,6 +38,7 @@ def test_build_base_delegates_with_self_state() -> None:
     build.assert_called_once_with(
         "fedora:44",
         family="rpm",
+        user=None,
         agents=("claude",),
         rebuild=True,
         full_rebuild=False,
@@ -55,6 +58,7 @@ def test_build_sidecar_delegates_with_self_state() -> None:
     build.assert_called_once_with(
         "ubuntu:24.04",
         family="deb",
+        user=None,
         tool_name="custom",
         rebuild=True,
         full_rebuild=False,
@@ -70,7 +74,7 @@ def test_ensure_default_l1_delegates() -> None:
     ) as fn:
         result = builder.ensure_default_l1(agents=("claude",))
     assert result == "alias-tag"
-    fn.assert_called_once_with("fedora:44", family="rpm", agents=("claude",))
+    fn.assert_called_once_with("fedora:44", family="rpm", user=None, agents=("claude",))
 
 
 # ── Tag computation ───────────────────────────────────────────────
@@ -88,14 +92,15 @@ def test_l1_sidecar_tag_uses_self_base_image() -> None:
 
 def test_l1_tag_alias_when_agents_none() -> None:
     """``l1_tag(None)`` returns the default-alias tag."""
-    assert ImageBuilder("ubuntu:24.04").l1_tag() == "terok-l1-cli:ubuntu-24.04"
+    assert ImageBuilder("ubuntu:24.04").l1_tag().startswith("terok-l1-cli:ubuntu-24.04-")
 
 
 def test_l1_tag_with_agents_appends_suffix() -> None:
     """``l1_tag(agents)`` appends a sorted ``-a-b-c`` suffix."""
     assert (
-        ImageBuilder("ubuntu:24.04").l1_tag(("codex", "claude"))
-        == "terok-l1-cli:ubuntu-24.04-claude-codex"
+        ImageBuilder("ubuntu:24.04")
+        .l1_tag(("codex", "claude"))
+        .startswith("terok-l1-cli:ubuntu-24.04-claude-codex-")
     )
 
 
@@ -110,7 +115,7 @@ def test_render_l0_uses_self_base_and_family() -> None:
     ) as fn:
         result = builder.render_l0()
     assert result == "Dockerfile content"
-    fn.assert_called_once_with("fedora:44", family="rpm")
+    fn.assert_called_once_with("fedora:44", family="rpm", guest=GuestIdentity())
 
 
 def test_render_l1_takes_explicit_family() -> None:
@@ -118,7 +123,9 @@ def test_render_l1_takes_explicit_family() -> None:
     with mock.patch("terok_executor.container.build.render_l1", return_value="L1 dockerfile") as fn:
         result = ImageBuilder.render_l1("l0-tag", family="rpm", agents=("claude",), cache_bust="42")
     assert result == "L1 dockerfile"
-    fn.assert_called_once_with("l0-tag", family="rpm", agents=("claude",), cache_bust="42")
+    fn.assert_called_once_with(
+        "l0-tag", guest=GuestIdentity(), family="rpm", agents=("claude",), cache_bust="42"
+    )
 
 
 def test_render_l1_sidecar_takes_explicit_family() -> None:
@@ -130,7 +137,9 @@ def test_render_l1_sidecar_takes_explicit_family() -> None:
             "l0-tag", family="rpm", tool_name="ruff", cache_bust="7"
         )
     assert result == "sidecar"
-    fn.assert_called_once_with("l0-tag", family="rpm", tool_name="ruff", cache_bust="7")
+    fn.assert_called_once_with(
+        "l0-tag", guest=GuestIdentity(), family="rpm", tool_name="ruff", cache_bust="7"
+    )
 
 
 def test_family_property_auto_detects_when_unset() -> None:
@@ -189,3 +198,43 @@ def test_stage_toad_agents_delegates(tmp_path: Path) -> None:
 def test_default_base_image() -> None:
     """A bare ``ImageBuilder()`` falls back to ``DEFAULT_BASE_IMAGE``."""
     assert ImageBuilder().base_image == DEFAULT_BASE_IMAGE
+
+
+def test_declared_guest_survives_all_layers(tmp_path: Path) -> None:
+    """An existing login need not match its group name or the host login."""
+    from terok_executor.container.build import prepare_build_context
+    from terok_executor.roster import AgentRoster
+
+    guest = GuestIdentity("builder", "/srv/build", 1030, 1050)
+    builder = ImageBuilder(user=vars(guest))
+    assert builder.guest == guest
+    assert builder.l0_tag != ImageBuilder().l0_tag
+    assert builder.l1_tag() != ImageBuilder().l1_tag()
+    assert builder.l1_sidecar_tag != ImageBuilder().l1_sidecar_tag
+    l0 = builder.render_l0()
+    assert "AllowUsers builder" in l0 and "chown -R 1030:1050 /srv/build" in l0
+    assert all(f"LABEL {k}={v}" in l0 for k, v in guest.labels().items())
+    l1 = builder.render_l1(builder.l0_tag, family="rpm", guest=guest)
+    assert "/home/dev/" not in l1
+    assert "chown 1030:1050 /etc/claude-code" in l1
+    prepare_build_context(tmp_path, guest=guest)
+    assert "/srv/build/.terok/" in (tmp_path / "scripts/terok-initial-prompt.py").read_text()
+    roster = AgentRoster.shared().for_image(guest.labels())
+    assert any(m.container_path == guest.home + "/.codex" for m in roster.mounts)
+
+
+def test_native_base_account_is_preserved_and_custom_user_validated() -> None:
+    """Do not rename known users, or interpolate unsafe values into builds."""
+    import pytest
+
+    assert ImageBuilder("ubuntu:24.04").guest.name == "ubuntu"
+    assert ImageBuilder("quay.io/podman/stable:latest").guest.name == "podman"
+    assert "usermod" not in ImageBuilder("ubuntu:24.04").render_l0()
+    for user in (
+        "root",
+        "alice; echo",
+        {"name": "builder", "home": "/srv/../../etc"},
+        {"name": "alice", "uid": 0},
+    ):
+        with pytest.raises(ValueError):
+            ImageBuilder(user=user).render_l0()

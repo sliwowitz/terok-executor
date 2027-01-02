@@ -543,8 +543,9 @@ class TestTemplateRendering:
     def test_l0_creates_config_before_home_ownership(self, base_image: str, family: str) -> None:
         """Desktop applications inherit a writable config parent before bind mounts arrive."""
         content = render_l0(base_image, family=family)
-        mkdir = f"mkdir -p {WORKSPACE_ROOT} {CONTAINER_HOME / '.ssh'} {CONTAINER_HOME / '.config'};"
-        chown = f"chown -R dev:dev {CONTAINER_HOME} {WORKSPACE_ROOT};"
+        home = CONTAINER_HOME.with_name("ubuntu") if family == "deb" else CONTAINER_HOME
+        mkdir = f"mkdir -p {WORKSPACE_ROOT} {home / '.ssh'} {home / '.config'};"
+        chown = f"chown -R 1000:1000 {home} {WORKSPACE_ROOT};"
 
         assert f"{mkdir} \\\n    {chown}" in content
 
@@ -872,7 +873,7 @@ class TestTemplateRendering:
             "PasswordAuthentication no",
             "PermitEmptyPasswords no",
             "PubkeyAuthentication yes",
-            "AllowUsers dev",
+            "AllowUsers ubuntu",
             "AllowAgentForwarding no",
             "AllowTcpForwarding no",
             "X11Forwarding no",
@@ -992,7 +993,7 @@ class TestStageScripts:
         stage_scripts(dest)
         updater = (dest / "update-all-the-things").read_text()
         assert "https://opencode.ai/v2/install" in updater
-        assert "sudo -H -u dev uv tool upgrade mistral-vibe" in updater
+        assert 'sudo -H -u "$guest" uv tool upgrade mistral-vibe' in updater
         assert "pipx" not in updater
 
     def test_excludes_pycache(self, tmp_path: Path) -> None:
@@ -1322,7 +1323,7 @@ class TestEnsureDefaultL1:
             patch("terok_executor.container.build.build_base_images") as mock_build,
         ):
             tag = ensure_default_l1("ubuntu:24.04")
-        assert tag == "terok-l1-cli:ubuntu-24.04"
+        assert tag.startswith("terok-l1-cli:ubuntu-24.04-")
         mock_build.assert_not_called()
 
     def test_builds_default_when_alias_missing(self) -> None:
@@ -1335,7 +1336,7 @@ class TestEnsureDefaultL1:
             patch("terok_executor.container.build.build_base_images") as mock_build,
         ):
             tag = ensure_default_l1("ubuntu:24.04")
-        assert tag == "terok-l1-cli:ubuntu-24.04"
+        assert tag.startswith("terok-l1-cli:ubuntu-24.04-")
         mock_build.assert_called_once()
         kwargs = mock_build.call_args.kwargs
         assert kwargs["tag_as_default"] is True

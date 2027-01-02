@@ -5,7 +5,7 @@ You are running inside an isolated Podman container managed by terok.
 ## Workspace
 
 - `/workspace/` — Your working directory. Git setup is best-effort; check the checkout before working if the remote was unavailable.
-- `/home/dev/` — Your home directory (uid 1000)
+- `$HOME/` — Your home directory
 - The container IS the security boundary — you have full filesystem access within it.
 {% if has_shared_dir %}
 
@@ -35,7 +35,7 @@ git, gh (GitHub CLI), glab (GitLab CLI), rg (ripgrep), fd-find, jq, yq, ast-grep
 
 Python 3 and Node.js are available. Use {% if family == "deb" %}`sudo apt install`{% elif family == "rpm" %}`sudo dnf install`{% else %}the image's package manager{% endif %} or `pip`/`npm` for anything else.
 
-When installed, Vibe uses a uv-managed Python 3.14 environment owned by `dev`,
+When installed, Vibe uses a uv-managed Python 3.14 environment owned by the guest user,
 separate from system Python. Update it with `uv tool upgrade mistral-vibe`
 (without sudo), then restart Vibe to use the new version.
 Vibe's native Mistral model catalog is enabled through the vault. Disable it
@@ -44,7 +44,7 @@ command is needed. Custom model definitions need separate context and output
 limits (`max_context_length` and `max_output_tokens`).
 Vibe transcripts use native storage (default `~/.vibe/logs/session` in the
 shared Vibe mount). Native hooks capture the task's root-session ID in
-`/home/dev/.terok/vibe-session-id.txt` for automatic resume. If no hook has
+`$HOME/.terok/vibe-session-id.txt` for automatic resume. If no hook has
 captured an ID, the wrapper warns rather than guessing from shared history;
 use `vibe --resume` to choose a transcript explicitly.
 
@@ -73,7 +73,7 @@ cross-project data while keeping project-specific files easy to find.
 
 ## Work Status Reporting
 
-Report your current work phase by writing to `/home/dev/.terok/work-status.yml`:
+Report your current work phase by writing to `$HOME/.terok/work-status.yml`:
 
     status: coding
     message: "Brief description of current work"
@@ -83,12 +83,12 @@ Update this file when transitioning between work phases. Set `done` with a summa
 
 ## Task inputs and writable state
 
-`/home/dev/.terok/input/` contains host-authored prompts, instructions, and
+`$HOME/.terok/input/` contains host-authored prompts, instructions, and
 wrapper scripts, and host-owned credential snapshots. All tasks mount this directory read-only.
 Do not rename or edit these inputs. Initial-prompt delivery creates the
-empty `/home/dev/.terok/events/initial-prompt.consumed` marker; the original prompt
+empty `$HOME/.terok/events/initial-prompt.consumed` marker; the original prompt
 remains unchanged. Session pointers and work-status reports stay writable
-under `/home/dev/.terok/`. Vendor configuration and transcript directories
+under `$HOME/.terok/`. Vendor configuration and transcript directories
 remain shared and writable as configured.
 
 Host readers reject symlinks, hardlinks, nonregular files, and oversized
@@ -96,5 +96,5 @@ configuration entries. Keep files consumed by the host as ordinary files;
 errors identify the entry to repair rather than following its target.
 
 Sealed tasks retain only these narrow live channels: read-only task inputs
-and writable prompt acknowledgements under `/home/dev/.terok/events/`.
+and writable prompt acknowledgements under `$HOME/.terok/events/`.
 Other task state and vendor configuration remain isolated copies.

@@ -14,8 +14,9 @@ if [[ $EUID -ne 0 ]]; then
     exit 1
 fi
 
-# Resolve dev user's home even when running as root via sudo
-DEV_HOME=$(getent passwd dev | cut -d: -f6)
+# Resolve the workload user's home even when running as root via sudo
+guest=$(cat /etc/terok-guest)
+DEV_HOME=$(getent passwd "$guest" | cut -d: -f6)
 NPM_PREFIX="${DEV_HOME}/.npm-packages"
 
 allthethings.sh
@@ -46,25 +47,25 @@ else
 fi
 
 echo -e "\n=== Update ALL the Things: npm (codex, copilot) ===\n" \
-    && sudo -u dev NPM_CONFIG_PREFIX="${NPM_PREFIX}" npm update -g
+    && sudo -u "$guest" NPM_CONFIG_PREFIX="${NPM_PREFIX}" npm update -g
 
 echo -e "\n=== Update ALL the Things: Claude Code ===\n" \
-    && sudo -u dev bash -c 'curl -fsSL https://claude.ai/install.sh | bash'
+    && sudo -u "$guest" bash -c 'curl -fsSL https://claude.ai/install.sh | bash'
 
 if [[ -x "${DEV_HOME}/.opencode/bin/opencode" ]]; then
     echo -e "\n=== Update ALL the Things: OpenCode ===\n"
-    sudo -H -u dev bash -o pipefail -c 'curl -fsSL https://opencode.ai/v2/install | bash'
+    sudo -H -u "$guest" bash -o pipefail -c 'curl -fsSL https://opencode.ai/v2/install | bash'
 fi
 
 echo -e "\n=== Update ALL the Things: Mistral Vibe ===\n" \
-    && sudo -H -u dev uv tool upgrade mistral-vibe
+    && sudo -H -u "$guest" uv tool upgrade mistral-vibe
 
 echo -e "\n=== Update ALL the Things: pip (ast-grep-cli) ===\n" \
     && pip install --break-system-packages --upgrade ast-grep-cli
 
 echo -e "\n=== Update ALL the Things: Toad ===\n" \
-    && sudo -u dev uv tool upgrade batrachian-toad \
-    && rm -f /home/dev/.local/bin/toad
+    && sudo -u "$guest" uv tool upgrade batrachian-toad \
+    && rm -f "$DEV_HOME"/.local/bin/toad
 
 echo -e "\n=== Update ALL the Things: uv ===\n" \
     && curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/usr/local/bin sh

@@ -69,7 +69,8 @@ RUN chmod +x /etc/profile.d/terok-env.sh; \
 
 # Symlink for per-task agent wrappers (resolved at runtime via mount).
 RUN mkdir -p /usr/local/share/terok && \
-    ln -s /home/dev/.terok/input/terok-executor.sh /usr/local/share/terok/terok-env-wrappers.sh
+    ln -s {{ guest.home }}/.terok /usr/local/share/terok/task && \
+    ln -s {{ guest.home }}/.terok/input/terok-executor.sh /usr/local/share/terok/terok-env-wrappers.sh
 
 # === Cache bust point ===
 # Changing AGENT_CACHE_BUST invalidates all layers below: terok scripts,
@@ -114,12 +115,12 @@ RUN set -eux; \
 {% endfor %}
 
 # === User operations (agent installs) ===
-ENV HOME=/home/dev
-ENV NPM_CONFIG_PREFIX=/home/dev/.npm-packages \
-    PATH=/home/dev/.npm-packages/bin:/home/dev/.local/bin:/home/dev/.opencode/bin:$PATH \
+ENV HOME={{ guest.home }}
+ENV NPM_CONFIG_PREFIX={{ guest.home }}/.npm-packages \
+    PATH={{ guest.home }}/.npm-packages/bin:{{ guest.home }}/.local/bin:{{ guest.home }}/.opencode/bin:$PATH \
     BASH_ENV=/etc/profile.d/terok-env.sh
-USER dev
-WORKDIR /home/dev
+USER {{ guest.name }}
+WORKDIR {{ guest.home }}
 
 RUN mkdir -p "$NPM_CONFIG_PREFIX" && npm config set prefix "$NPM_CONFIG_PREFIX"
 
@@ -133,7 +134,7 @@ USER root
 RUN rm -rf /tmp/terok-scripts && \
     mkdir -p /etc/terok && \
     printf 'TEROK_INSTALLED_AGENTS=%s\n' '{{ installed_agents_csv }}' > {{ installed_env_path }}
-USER dev
+USER {{ guest.name }}
 
 LABEL {{ agents_label }}="{{ installed_agents_csv }}"
 LABEL {{ storage_generations_label }}={{ storage_generations }}

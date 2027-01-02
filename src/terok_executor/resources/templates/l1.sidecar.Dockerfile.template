@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 # L1 sidecar — lightweight tool container built FROM L0.
 # No agent CLIs, no LLMs — just the specified tool binary and git.
-# Shares L0's cached layers (git, SSH, locale, dev user, init scripts).
+# Shares L0's cached layers (git, SSH, locale, guest account, init scripts).
 ARG BASE_IMAGE=terok-l0:latest
 FROM ${BASE_IMAGE}
 
@@ -9,7 +9,7 @@ FROM ${BASE_IMAGE}
 {% endif %}USER root
 
 # Minimal extras for tool install scripts.
-# L0 already provides: git, SSH, curl, ca-certificates, locale, dev user,
+# L0 already provides: git, SSH, curl, ca-certificates, locale, guest account,
 # init-ssh-and-repo.sh.
 {% if family == "deb" -%}
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -37,7 +37,7 @@ RUN set -eux; \
 COPY --chmod=0755 scripts/init-ssh-and-repo.sh /usr/local/bin/
 LABEL {{ inputs_protocol_label }}="{{ inputs_protocol }}"
 
-USER dev
-ENV HOME=/home/dev
+USER {{ guest.name }}
+ENV HOME={{ guest.home }}
 WORKDIR /workspace
 # Inherit the L0 CMD, with the current init script.

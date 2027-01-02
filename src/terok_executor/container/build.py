@@ -58,8 +58,9 @@ from pathlib import Path
 from typing import Any
 
 from jinja2 import BaseLoader, Environment
-from terok_util import find_host_tool, podman_pull_always_args, require_host_tool
+from terok_util import GuestIdentity, find_host_tool, podman_pull_always_args, require_host_tool
 
+from terok_executor.guest import DEFAULT_GUEST, image_guest
 from terok_executor.roster.storage import AGENTS_LABEL as AGENTS_LABEL, STORAGE_GENERATIONS_LABEL
 from terok_executor.task_files import INPUTS_PROTOCOL, INPUTS_PROTOCOL_LABEL
 
@@ -248,6 +249,22 @@ class ImageBuilder:
     family: str | None = None
     """Package family override (``"deb"`` / ``"rpm"``) — auto-detected when ``None``."""
 
+    user: str | dict[str, Any] | None = None
+    """Explicit image account; otherwise use the base's supported default."""
+
+    @property
+    def guest(self) -> GuestIdentity:
+        """Resolve the same account for build, cache selection and upper layers."""
+        return image_guest(self.base_image, self.user)
+
+    def _variant(self, tag: str) -> str:
+        """Never reuse an image built for a different account."""
+        if self.guest == DEFAULT_GUEST:
+            return tag
+        digest = hashlib.sha256(json.dumps(self.guest.labels()).encode()).hexdigest()[:12]
+        repo, version = tag.rsplit(":", 1)
+        return f"{repo}:{version[:115]}-{digest}"
+
     # ── Build operations ───────────────────────────────
 
     def build_base(
@@ -266,6 +283,7 @@ class ImageBuilder:
         return build_base_images(
             self.base_image,
             family=self.family,
+            user=self.user,
             agents=agents,
             rebuild=rebuild,
             full_rebuild=full_rebuild,
@@ -285,6 +303,7 @@ class ImageBuilder:
         return build_sidecar_image(
             self.base_image,
             family=self.family,
+            user=self.user,
             tool_name=tool_name,
             rebuild=rebuild,
             full_rebuild=full_rebuild,
@@ -293,23 +312,23 @@ class ImageBuilder:
 
     def ensure_default_l1(self, agents: str | tuple[str, ...] = "all") -> str:
         """Return the default-alias L1 tag, building the default L1 if absent."""
-        return ensure_default_l1(self.base_image, family=self.family, agents=agents)
+        return ensure_default_l1(self.base_image, family=self.family, user=self.user, agents=agents)
 
     # ── Tag computation (instance — anchored on self.base_image) ────
 
     @property
     def l0_tag(self) -> str:
         """L0 image tag for ``self.base_image``."""
-        return l0_image_tag(self.base_image)
+        return self._variant(l0_image_tag(self.base_image))
 
     @property
     def l1_sidecar_tag(self) -> str:
         """L1 sidecar image tag for ``self.base_image``."""
-        return l1_sidecar_image_tag(self.base_image)
+        return self._variant(l1_sidecar_image_tag(self.base_image))
 
     def l1_tag(self, agents: tuple[str, ...] | None = None) -> str:
         """L1 image tag for *agents* under ``self.base_image`` (alias when ``None``)."""
-        return l1_image_tag(self.base_image, agents)
+        return self._variant(l1_image_tag(self.base_image, agents))
 
     # ── Templates ────────────────────────────────────────
 
@@ -318,12 +337,13 @@ class ImageBuilder:
 
         Instance-bound because L0 is anchored on ``self.base_image``.
         """
-        return render_l0(self.base_image, family=self._family)
+        return render_l0(self.base_image, family=self._family, guest=self.guest)
 
     @staticmethod
     def render_l1(
         l0_tag: str,
         *,
+        guest: GuestIdentity = DEFAULT_GUEST,
         family: str,
         agents: tuple[str, ...] | str = "all",
         cache_bust: str = "0",
@@ -335,12 +355,13 @@ class ImageBuilder:
         that already have an [`ImageBuilder`][terok_executor.container.build.ImageBuilder]
         can pass ``builder._family`` to thread the resolved family through.
         """
-        return render_l1(l0_tag, family=family, agents=agents, cache_bust=cache_bust)
+        return render_l1(l0_tag, guest=guest, family=family, agents=agents, cache_bust=cache_bust)
 
     @staticmethod
     def render_l1_sidecar(
         l0_tag: str,
         *,
+        guest: GuestIdentity = DEFAULT_GUEST,
         family: str,
         tool_name: str = "coderabbit",
         cache_bust: str = "0",
@@ -349,7 +370,9 @@ class ImageBuilder:
 
         Static for the same reason as [`render_l1`][terok_executor.container.build.ImageBuilder.render_l1].
         """
-        return render_l1_sidecar(l0_tag, family=family, tool_name=tool_name, cache_bust=cache_bust)
+        return render_l1_sidecar(
+            l0_tag, guest=guest, family=family, tool_name=tool_name, cache_bust=cache_bust
+        )
 
     @property
     def _family(self) -> str:
@@ -555,6 +578,7 @@ def _tag_image(source: str, alias: str) -> None:
 def build_base_images(
     base_image: str = DEFAULT_BASE_IMAGE,
     *,
+    user: str | dict[str, Any] | None = None,
     family: str | None = None,
     agents: str | tuple[str, ...] = "all",
     rebuild: bool = False,
@@ -606,9 +630,10 @@ def build_base_images(
     roster = AgentRoster.shared()
     selected = roster.resolve_selection(agents)
 
-    l0_tag = l0_image_tag(base_image)
-    l1_tag = l1_image_tag(base_image, selected)
-    l1_alias = l1_image_tag(base_image)
+    builder = ImageBuilder(base_image, family, user)
+    l0_tag = builder.l0_tag
+    l1_tag = builder.l1_tag(selected)
+    l1_alias = builder.l1_tag()
     extra_tags: tuple[str, ...] = (l1_alias,) if tag_as_default else ()
 
     # Skip if both images exist and no forced rebuild — done before
@@ -639,7 +664,7 @@ def build_base_images(
 
     try:
         try:
-            prepare_build_context(context)
+            prepare_build_context(context, guest=builder.guest)
             stage_help_fragments(context / "help.d", selected)
             stage_agent_facts(context / "agent-protocols.json", selected)
             stage_provider_protocols(context / "provider-protocols.json", selected)
@@ -648,9 +673,11 @@ def build_base_images(
             cache_bust = str(int(time.time()))
 
             # Render and write Dockerfiles into the build context
-            (context / "L0.Dockerfile").write_text(render_l0(base_image, family=fam))
+            (context / "L0.Dockerfile").write_text(builder.render_l0())
             (context / "L1.cli.Dockerfile").write_text(
-                render_l1(l0_tag, family=fam, agents=selected, cache_bust=cache_bust)
+                render_l1(
+                    l0_tag, family=fam, guest=builder.guest, agents=selected, cache_bust=cache_bust
+                )
             )
         except OSError as exc:
             raise BuildError(
@@ -700,6 +727,7 @@ def build_base_images(
 def build_sidecar_image(
     base_image: str = DEFAULT_BASE_IMAGE,
     *,
+    user: str | dict[str, Any] | None = None,
     family: str | None = None,
     tool_name: str = "coderabbit",
     rebuild: bool = False,
@@ -733,8 +761,9 @@ def build_sidecar_image(
     _check_podman()
 
     base_image = _normalize_base_image(base_image)
-    l0_tag = l0_image_tag(base_image)
-    sidecar_tag = l1_sidecar_image_tag(base_image)
+    builder = ImageBuilder(base_image, family, user)
+    l0_tag = builder.l0_tag
+    sidecar_tag = builder.l1_sidecar_tag
 
     # Same fast-path as build_base_images: defer detect_family until we
     # know we actually need to render Dockerfiles, so cached sidecars
@@ -746,7 +775,9 @@ def build_sidecar_image(
 
     # Ensure L0 exists (build if needed)
     if not _image_exists(l0_tag) or full_rebuild:
-        build_base_images(base_image, family=fam, rebuild=rebuild, full_rebuild=full_rebuild)
+        build_base_images(
+            base_image, family=fam, user=user, rebuild=rebuild, full_rebuild=full_rebuild
+        )
 
     import tempfile
 
@@ -755,11 +786,17 @@ def build_sidecar_image(
 
     try:
         try:
-            prepare_build_context(context)
+            prepare_build_context(context, guest=builder.guest)
             cache_bust = str(int(time.time()))
 
             (context / "L1.sidecar.Dockerfile").write_text(
-                render_l1_sidecar(l0_tag, family=fam, tool_name=tool_name, cache_bust=cache_bust)
+                render_l1_sidecar(
+                    l0_tag,
+                    family=fam,
+                    guest=builder.guest,
+                    tool_name=tool_name,
+                    cache_bust=cache_bust,
+                )
             )
         except OSError as exc:
             raise BuildError(
@@ -784,7 +821,7 @@ def build_sidecar_image(
 # ── Build context ──
 
 
-def prepare_build_context(dest: Path) -> None:
+def prepare_build_context(dest: Path, *, guest: GuestIdentity = DEFAULT_GUEST) -> None:
     """Stage auxiliary resources into a build context directory.
 
     After calling this, *dest* contains the resources that Dockerfile
@@ -799,7 +836,17 @@ def prepare_build_context(dest: Path) -> None:
     internally).
     """
     dest.mkdir(parents=True, exist_ok=True)
-    stage_scripts(dest / "scripts")
+    scripts = dest / "scripts"
+    stage_scripts(scripts)
+    # Only bundled guest programs are templates. Never rewrite a project
+    # snippet, an operator mount, or arbitrary contents of the build context.
+    if guest != DEFAULT_GUEST:
+        for script in scripts.iterdir():
+            if script.is_file():
+                original = script.read_text()
+                rendered = re.sub(r"/home/dev(?=/|\\\\033)", guest.home, original)
+                if rendered != original:
+                    script.write_text(rendered)
     stage_toad_agents(dest / "toad-agents")
     stage_tmux_config(dest / "tmux")
 
@@ -820,7 +867,12 @@ agent image and miss the sidecar.
 """
 
 
-def render_l0(base_image: str = DEFAULT_BASE_IMAGE, *, family: str | None = None) -> str:
+def render_l0(
+    base_image: str = DEFAULT_BASE_IMAGE,
+    *,
+    family: str | None = None,
+    guest: GuestIdentity | None = None,
+) -> str:
     """Render the L0 (base dev) Dockerfile.
 
     The *base_image* is normalised before rendering so that blank or
@@ -842,13 +894,21 @@ def render_l0(base_image: str = DEFAULT_BASE_IMAGE, *, family: str | None = None
     fam = detect_family(base_image, override=family)
     return _render_template(
         "l0.dev.Dockerfile.template",
-        {"BASE_IMAGE": base_image, "family": fam},
+        {
+            "BASE_IMAGE": base_image,
+            "family": fam,
+            "guest": guest or image_guest(base_image),
+            "previous": image_guest(base_image)
+            if image_guest(base_image) != DEFAULT_GUEST
+            else None,
+        },
     )
 
 
 def render_l1(
     l0_image: str,
     *,
+    guest: GuestIdentity = DEFAULT_GUEST,
     family: str,
     agents: tuple[str, ...] | str = "all",
     cache_bust: str = "0",
@@ -876,18 +936,21 @@ def render_l1(
     generations = roster.storage_generations
 
     root_snippets = [
-        _render_snippet(installs[n].run_as_root, family)
+        _render_snippet(installs[n].run_as_root, family, guest)
         for n in selected
         if installs[n].run_as_root
     ]
     dev_snippets = [
-        _render_snippet(installs[n].run_as_dev, family) for n in selected if installs[n].run_as_dev
+        _render_snippet(installs[n].run_as_dev, family, guest)
+        for n in selected
+        if installs[n].run_as_dev
     ]
 
     return _render_template(
         "l1.agent-cli.Dockerfile.template",
         {
             "BASE_IMAGE": l0_image,
+            "guest": guest,
             "AGENT_CACHE_BUST": cache_bust,
             "bridge_install": _BRIDGE_INSTALL,
             "family": family,
@@ -914,6 +977,7 @@ def render_l1(
 def render_l1_sidecar(
     l0_image: str,
     *,
+    guest: GuestIdentity = DEFAULT_GUEST,
     family: str,
     tool_name: str = "coderabbit",
     cache_bust: str = "0",
@@ -929,6 +993,7 @@ def render_l1_sidecar(
         "l1.sidecar.Dockerfile.template",
         {
             "BASE_IMAGE": l0_image,
+            "guest": guest,
             "TOOL_CACHE_BUST": cache_bust,
             "inputs_protocol_label": INPUTS_PROTOCOL_LABEL,
             "inputs_protocol": INPUTS_PROTOCOL,
@@ -1265,13 +1330,18 @@ def _render_template(template_name: str, variables: dict[str, Any]) -> str:
     return _jinja_env().from_string(raw).render(**variables)
 
 
-def _render_snippet(snippet: str, family: str) -> str:
+def _render_snippet(snippet: str, family: str, guest: GuestIdentity = DEFAULT_GUEST) -> str:
     """Render a per-agent install snippet with *family* in Jinja scope.
 
     Roster install snippets may contain ``{% if family == "deb" %}…{% else %}…
     {% endif %}`` branches; non-family-aware snippets pass through unchanged.
     """
-    return _jinja_env().from_string(snippet).render(family=family)
+    return (
+        _jinja_env()
+        .from_string(snippet)
+        .render(family=family, guest=guest)
+        .replace("/home/dev/", guest.home + "/")
+    )
 
 
 def _copy_package_tree(package: str, rel_path: str, dest: Path) -> None:
@@ -1355,6 +1425,7 @@ def image_agents(image: str) -> set[str]:
 def ensure_default_l1(
     base_image: str = DEFAULT_BASE_IMAGE,
     *,
+    user: str | dict[str, Any] | None = None,
     family: str | None = None,
     agents: str | tuple[str, ...] = "all",
 ) -> str:
@@ -1374,11 +1445,12 @@ def ensure_default_l1(
     ``image.agents`` value here so the alias means *"every agent the
     user has enabled"* rather than the implementation-default roster.
     """
-    alias = l1_image_tag(base_image)
+    alias = ImageBuilder(base_image, family, user).l1_tag()
     if not _image_exists(alias):
         build_base_images(
             base_image=base_image,
             family=family,
+            user=user,
             agents=agents,
             tag_as_default=True,
         )

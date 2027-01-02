@@ -8,9 +8,8 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 
+from ..guest import KIT_LABEL
 from .endpoint import AcpEndpoint
-
-KIT_LABEL = "ai.terok.kit"
 
 
 def acp_from_labels(labels: Mapping[str, str]) -> dict[str, AcpEndpoint]:
