@@ -355,7 +355,7 @@ class AgentRoster:
     def deny_to_vault_hosts(
         self, *, exposed_credential_providers: frozenset[str] = frozenset()
     ) -> frozenset[str]:
-        """Hosts to deny directly at the egress firewall (shield ``security_deny``, t20).
+        """Hosts to deny directly at the egress firewall (shield ``relay_only``, t20).
 
         Every provider the vault relays contributes its
         [`relayed_hosts`][terok_executor.roster.types.Provider.relayed_hosts]

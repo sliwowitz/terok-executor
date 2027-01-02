@@ -342,8 +342,9 @@ class TestAgentRunner:
         spec = sandbox.run.call_args[0][0]
         # Dedicated provider API hosts are denied direct (the vault relays them);
         # shared-domain apexes are not.
-        assert "api.anthropic.com" in spec.security_deny
-        assert "gitlab.com" not in spec.security_deny
+        assert "api.anthropic.com" in spec.relay_only
+        assert "gitlab.com" not in spec.relay_only
+        assert not spec.security_deny
 
     def test_gpu_vendor_string_reaches_runspec(self, tmp_path: Path) -> None:
         """A comma-separated vendor string normalizes to a vendor tuple."""

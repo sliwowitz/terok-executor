@@ -418,8 +418,8 @@ class Provider:
 
         The union of the ``upstream`` host, every ``path_upstreams`` override
         host, and the OAuth-refresh ``token_url`` host when present — exactly
-        the hosts the agent must reach *only* through the loopback vault, and
-        thus the raw material for the shield's ``security_deny`` tier.  Values
+        the hosts the agent must reach *only* through the vault, and
+        thus the raw material for the shield's ``relay_only`` input.  Values
         that carry no parseable host are dropped.
         """
         urls = [self.upstream, *self.path_upstreams.values()]
@@ -434,7 +434,7 @@ class EgressProjection:
 
     Produced by [`AgentRoster.compose_egress`][terok_executor.roster.loader.AgentRoster.compose_egress]
     and handed (via the sandbox) to the shield's tier writer: ``deny_to_vault``
-    seeds the ``security_deny`` tier (t20), ``provider_allow`` the
+    seeds the ``relay_only`` input (t20), ``provider_allow`` the
     ``provider_allow`` tier (t30).  Both tuples are sorted and de-duplicated so
     the projection is deterministic across runs.
     """

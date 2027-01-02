@@ -743,7 +743,7 @@ class AgentRunner:
             annotations=spec_annotations,
             runtime=runtime,
             loopback_ports=loopback_ports,
-            security_deny=egress.deny_to_vault,
+            relay_only=egress.deny_to_vault,
             provider_allow=egress.provider_allow,
             project_allow=project_allow,
             override=override,
