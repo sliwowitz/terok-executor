@@ -376,7 +376,7 @@ class AgentRoster:
         [`generate_routes_json`][terok_executor.roster.loader.AgentRoster.generate_routes_json]:
         the vault routes every provider, so every relayed host is denied.
         """
-        exposed = self._exposed_provider_names(exposed_credential_providers)
+        exposed = self.exposed_provider_names(exposed_credential_providers)
         hosts: set[str] = set()
         for name, provider in self._providers.items():
             if provider.shared_domain or name in exposed:
@@ -384,7 +384,7 @@ class AgentRoster:
             hosts |= provider.relayed_hosts()
         return frozenset(hosts)
 
-    def _exposed_provider_names(self, exposed_entries: frozenset[str]) -> frozenset[str]:
+    def exposed_provider_names(self, exposed_entries: frozenset[str]) -> frozenset[str]:
         """Map exposed roster-entry (agent/tool) names to the providers they bind.
 
         The exposed set is keyed by roster entry (``claude``, ``codex``), but a
@@ -409,7 +409,8 @@ class AgentRoster:
         set (t20) with the union of every provider's
         [`egress_allow`][terok_executor.roster.types.Provider.egress_allow]
         (t30) into one [`EgressProjection`][terok_executor.roster.types.EgressProjection];
-        both tuples are sorted and de-duplicated for a deterministic bundle.
+        the transparent relay additionally needs client-facing API hosts,
+        including shared domains but never a host used only to refresh OAuth.
 
         *exposed_credential_providers* — roster-entry (agent/tool) names whose real
         credential is exposed in-container.  Such an agent has no vault in
@@ -418,12 +419,17 @@ class AgentRoster:
         """
         deny = self.deny_to_vault_hosts(exposed_credential_providers=exposed_credential_providers)
         provider_allow = {host for p in self._providers.values() for host in p.egress_allow}
-        for name in self._exposed_provider_names(exposed_credential_providers):
-            if provider := self._providers.get(name):
+        exposed = self.exposed_provider_names(exposed_credential_providers)
+        relay_hosts: set[str] = set()
+        for name, provider in self._providers.items():
+            if name in exposed:
                 provider_allow |= provider.relayed_hosts()
+            else:
+                relay_hosts |= provider.api_hosts()
         return EgressProjection(
             deny_to_vault=tuple(sorted(deny)),
             provider_allow=tuple(sorted(provider_allow)),
+            relay_hosts=tuple(sorted(relay_hosts)),
         )
 
     def collect_all_auto_approve_env(self) -> dict[str, str]:
@@ -566,7 +572,9 @@ class AgentRoster:
             raise
         return path
 
-    def doctor_checks(self, *, token_broker_port: int | None = None) -> list[DoctorCheck]:
+    def doctor_checks(
+        self, *, token_broker_port: int | None = None, interception: str = "off"
+    ) -> list[DoctorCheck]:
         """Return agent-level health checks for in-container diagnostics.
 
         Delegates to
@@ -579,10 +587,13 @@ class AgentRoster:
                 selects socket mode; any integer selects TCP mode.  Base
                 URL checks use the port (or the in-container loopback
                 port) to derive the expected host.
+            interception: Transparent tasks omit native bridge and URL checks.
         """
         from terok_executor.doctor import _build_agent_doctor_checks
 
-        return _build_agent_doctor_checks(self, token_broker_port=token_broker_port)
+        return _build_agent_doctor_checks(
+            self, token_broker_port=token_broker_port, interception=interception
+        )
 
 
 @lru_cache(maxsize=1)

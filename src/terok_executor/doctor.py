@@ -78,6 +78,7 @@ def _build_agent_doctor_checks(
     roster: AgentRoster,
     *,
     token_broker_port: int | None = None,
+    interception: str = "off",
 ) -> list[DoctorCheck]:
     """Assemble agent-level health checks for in-container diagnostics.
 
@@ -90,17 +91,17 @@ def _build_agent_doctor_checks(
             selects socket mode; any integer selects TCP mode.  Base URL
             checks use the port (or the in-container loopback port) to
             derive the expected host.
+        interception: Transparent tasks need no native vault routing.
     """
-    socket_mode = token_broker_port is None
-    checks: list[DoctorCheck] = [
-        _make_ssh_bridge_check(),
-        _make_vault_bridge_check(socket_mode=socket_mode),
-        _make_vault_tls_bridge_check(),
-        _make_gate_bridge_check(),
-    ]
+    checks = [_make_ssh_bridge_check()]
+    if interception == "off":
+        checks.append(_make_vault_bridge_check(socket_mode=token_broker_port is None))
+        checks.append(_make_vault_tls_bridge_check())
+    checks.append(_make_gate_bridge_check())
     checks.extend(_make_credential_file_checks(roster))
     checks.extend(_make_phantom_token_checks(roster))
-    checks.extend(_make_base_url_checks(roster, token_broker_port))
+    if interception == "off":
+        checks.extend(_make_base_url_checks(roster, token_broker_port))
     return checks
 
 

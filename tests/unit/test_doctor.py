@@ -100,6 +100,13 @@ def _script_listen_addresses() -> dict[str, str]:
     return dict(zip(names, completed.stdout.splitlines(), strict=True))
 
 
+def test_transparent_task_keeps_credential_checks_without_native_routing() -> None:
+    """A transparent task still needs valid phantoms but never a loopback URL."""
+    labels = [check.label for check in AgentRoster.shared().doctor_checks(interception="providers")]
+    assert any(label.startswith("Phantom token") for label in labels)
+    assert not any(label.startswith(("Base URL", "Vault")) for label in labels)
+
+
 class TestSocatLiveness:
     """``_socat_alive`` must identify the bridge, not merely a live PID."""
 

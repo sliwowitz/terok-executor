@@ -67,7 +67,44 @@ The token broker resolves the route from the token's `provider` field, not from
 the URL path. This is essential because some SDKs (Vibe's Mistral SDK,
 gh CLI) strip or ignore URL path components.
 
-## Per-Agent Traffic Routing
+## Experimental transparent routing
+
+The default `vault.proxy: native` uses the targeted client settings below.
+For clients that ignore those settings, install `terok-executor[mitm]`
+and opt in for new tasks in your terok configuration:
+
+```yaml
+experimental: true
+services:
+  mode: socket  # or tcp
+vault:
+  proxy: mitm
+  mitm_scope: providers
+  mitm_observability: "off"
+```
+
+In `providers` mode, the task uses the normal upstream URLs with its own
+phantom tokens. Shield redirects the provider connections to a supervised
+per-task proxy. A shared hostname such as GitLab's is not, on its own,
+permission to inject a credential. The broker still authorizes each token.
+OAuth refresh URLs are for the broker, not extra client endpoints.
+
+Use `mitm_scope: all` to inspect other Shield-admitted web requests too.
+Neither scope opens otherwise denied destinations. Both require crun,
+Shield and the protected vault. Clients that pin certificates or ignore
+the task's extra CA may fail: keep those tasks on native routing.
+
+There are no native vault bridges in transparent tasks. Codex, Vibe and
+gh see read-only snapshots of their settings without the loopback overrides,
+so a concurrent native task keeps its own routing. OpenCode and Pi retain
+their normal provider selectors. Standalone sidecar tools with direct
+credentials and the login flow do not opt into task interception.
+
+Traffic history is off by default. Opt into `metadata` or `capture` only
+when needed. Treat host-side captures as sensitive: ordinary requests
+can include private data or credentials exposed explicitly to the task.
+
+## Native per-agent traffic routing
 
 Inside the container, HTTP clients always reach the vault at
 `http://localhost:9419` — an in-container loopback bridge that runs in

@@ -22,6 +22,7 @@ from terok_executor.credentials.vault_config import (
     _apply_yaml_patch,  # noqa: PLC2701
     _remove_records_from_config,  # noqa: PLC2701
     apply_shared_config_patches,
+    snapshot_unrouted_config,
 )
 from terok_executor.roster import AgentRoster
 
@@ -61,6 +62,28 @@ def test_entry_of_the_user_only_loses_the_value_of_terok(config: Path) -> None:
     assert tomllib.loads(config.read_text()) == {
         "providers": [{"name": "mistral", "model": "large"}]
     }
+
+
+def test_transparent_snapshot_preserves_user_endpoint_and_keys(config: Path) -> None:
+    """Unmanaged settings are not a reason to clear the agent's provider table."""
+    from tests.constants import EXAMPLE_PROVIDER_UPSTREAM
+
+    config.write_text(
+        '[[providers]]\nname = "mistral"\nmodel = "large"\n'
+        f'base_url = "{EXAMPLE_PROVIDER_UPSTREAM}"\n'
+    )
+    patch = {**_TABLE_PATCH, "toml_set": {**_TABLE_PATCH["toml_set"], "model": "large"}}
+    snapshot = snapshot_unrouted_config(config.parent, config.parent / "inputs", patch)
+    assert snapshot.read_bytes() == config.read_bytes()
+
+
+def test_transparent_snapshot_refuses_unsafe_source(config: Path) -> None:
+    """A compromised task cannot make another task snapshot an arbitrary host file."""
+    outside = config.parent / "other"
+    outside.write_bytes(b"not vendor settings")
+    config.symlink_to(outside)
+    with pytest.raises(ConfigPatchError):
+        snapshot_unrouted_config(config.parent, config.parent / "inputs", _TABLE_PATCH)
 
 
 @pytest.mark.parametrize(

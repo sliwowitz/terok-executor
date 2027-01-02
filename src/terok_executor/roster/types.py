@@ -413,6 +413,11 @@ class Provider:
             raise ValueError(f"Provider {self.name!r} declares no auth mode")
         return mode.header, mode.prefix, dict(mode.extra_headers)
 
+    def api_hosts(self) -> frozenset[str]:
+        """Return the client-facing upstreams, including path-specific backends."""
+        urls = (self.upstream, *self.path_upstreams.values())
+        return frozenset(host for url in urls if (host := urlsplit(url).hostname))
+
     def relayed_hosts(self) -> frozenset[str]:
         """Every host the vault relays to for this provider.
 
@@ -422,10 +427,9 @@ class Provider:
         thus the raw material for the shield's ``relay_only`` input.  Values
         that carry no parseable host are dropped.
         """
-        urls = [self.upstream, *self.path_upstreams.values()]
-        if self.oauth_refresh and (token_url := self.oauth_refresh.get("token_url")):
-            urls.append(token_url)
-        return frozenset(host for url in urls if (host := urlsplit(url).hostname))
+        token_url = (self.oauth_refresh or {}).get("token_url", "")
+        refresh_host = urlsplit(token_url).hostname
+        return self.api_hosts() | ({refresh_host} if refresh_host else set())
 
 
 @dataclass(frozen=True)
@@ -435,7 +439,7 @@ class EgressProjection:
     Produced by [`AgentRoster.compose_egress`][terok_executor.roster.loader.AgentRoster.compose_egress]
     and handed (via the sandbox) to the shield's tier writer: ``deny_to_vault``
     seeds the ``relay_only`` input (t20), ``provider_allow`` the
-    ``provider_allow`` tier (t30).  Both tuples are sorted and de-duplicated so
+    ``provider_allow`` tier (t30).  All tuples are sorted and de-duplicated so
     the projection is deterministic across runs.
     """
 
@@ -447,3 +451,10 @@ class EgressProjection:
     provider_allow: tuple[str, ...] = ()
     """Extra runtime-egress hosts the providers legitimately need
     (``egress.allow`` in the roster), allowed at the egress firewall."""
+
+    relay_hosts: tuple[str, ...] = ()
+    """Client-facing APIs eligible for transparent credential injection.
+
+    Unlike ``deny_to_vault``, this includes shared domains and excludes
+    refresh-only hosts. Both exclude exposed credentials.
+    """

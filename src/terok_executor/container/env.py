@@ -171,6 +171,9 @@ class ContainerEnvSpec:
     """Vault transport mode: ``"direct"`` (HTTP base URL) or ``"socket"``
     (Unix socket path via [`socket_env`][terok_executor.roster.types.VaultRoute.socket_env])."""
 
+    vault_proxy: str = "native"
+    """Native client routing or transparent ``mitm``, independent of the boundary transport."""
+
     vault_required: bool = False
     """When ``True``, raise ``SystemExit`` if the vault is
     unreachable.  When ``False`` (default), soft-fail to empty env."""
@@ -188,8 +191,8 @@ class ContainerEnvSpec:
     """
 
     disabled_vault_patch_providers: frozenset[str] | None = None
-    """Provider subset whose previously managed config patch values should
-    be removed if still owned by terok.  ``None`` removes nothing."""
+    """Providers whose managed overrides should be removed. Transparent
+    tasks withhold their default OAuth login, not their harness handle."""
 
     expose_credential_providers: frozenset[str] = frozenset()
     """Providers whose credential file should remain writable in-container.
@@ -359,39 +362,27 @@ def assemble_container_env(
     # 8. Shared config mounts from roster
     mounts_base = spec.envs_dir or _mounts_dir()
 
-    # 8b. Re-apply vault config patches (idempotent — ensures shared mount
-    #     dirs contain correct vault addresses even after state wipe).
-    #
-    #     NOT gated by caller_manages_vault: that flag only skips
-    #     phantom-token injection here because the caller (terok) injects
-    #     richer tokens itself — the vault is still in use and
-    #     agents still need their config files rewritten to route through
-    #     it.  Providers whose credential is exposed directly (Claude OAuth
-    #     tier 3) are safe because they have no shared_config_patch.
-    from terok_executor.credentials.vault_config import apply_shared_config_patches
+    # 8b. Native clients need their loopback addresses even when callers
+    #     supply tokens. Transparent tasks shadow these files instead: a
+    #     native task may still be using the same settings directory.
+    transparent = spec.vault_proxy == "mitm"
+    if not transparent:
+        from terok_executor.credentials.vault_config import apply_shared_config_patches
 
-    apply_shared_config_patches(
-        roster,
-        mounts_base,
-        providers=spec.enabled_vault_patch_providers,
-        disabled_providers=spec.disabled_vault_patch_providers,
-        credential_set=spec.credential_set,
-    )
+        apply_shared_config_patches(
+            roster,
+            mounts_base,
+            providers=spec.enabled_vault_patch_providers,
+            disabled_providers=spec.disabled_vault_patch_providers,
+            credential_set=spec.credential_set,
+        )
 
     # 9. Vault
     task_tokens: Mapping[str, str] = {}
     logins: Mapping[Path, bytes] = {}
     if not caller_manages_vault:
         vault_env, task_tokens, logins = _inject_vault_tokens(
-            roster,
-            spec.credential_scope,
-            spec.task_id,
-            vault_transport=spec.vault_transport,
-            vault_required=spec.vault_required,
-            credential_set=spec.credential_set,
-            per_container=per_container,
-            mounts_base=mounts_base,
-            expose_credential_providers=spec.expose_credential_providers,
+            roster, spec, mounts_base=mounts_base, per_container=per_container
         )
         env.update(vault_env)
 
@@ -403,6 +394,7 @@ def assemble_container_env(
         inputs_dir=agent_input_dir(spec.agent_config_dir.parent),
         task_tokens=task_tokens,
         logins=logins,
+        transparent=transparent,
     )
 
     # 9b. Leaked credential scan (runs regardless of caller_manages_vault —
@@ -494,6 +486,7 @@ def _shared_config_mounts(
     expose_credential_providers: frozenset[str] = frozenset(),
     task_tokens: Mapping[str, str] | None = None,
     logins: Mapping[Path, bytes] | None = None,
+    transparent: bool = False,
 ) -> list[VolumeSpec]:
     """Derive shared volume specs from the agent roster.
 
@@ -527,9 +520,11 @@ def _shared_config_mounts(
     the tool — it rides the shared mount writable instead.
     """
     from terok_executor.credentials.auth import with_task_token
+    from terok_executor.credentials.vault_config import snapshot_unrouted_config
 
     specs: list[VolumeSpec] = []
-    auth_providers = roster.auth_providers if task_tokens else {}
+    auth_providers = roster.auth_providers
+    routes = roster.vault_routes if transparent else {}
 
     for m in roster.mounts:
         host_dir = mounts_base / m.host_dir
@@ -537,6 +532,25 @@ def _shared_config_mounts(
             # Acquisition itself creates and validates the mount source; no mutation is needed.
             pass
         specs.append(VolumeSpec(host_dir, m.container_path))
+
+        auth = auth_providers.get(m.provider)
+        route = routes.get(auth.credential_provider or m.provider) if auth else None
+        if route and (patch := route.shared_config_patch):
+            filename = patch["file"]
+            if Path(filename) == Path(m.credential_file):
+                raise ValueError(f"{m.provider}: transparent config overlaps its credential")
+            shadow = snapshot_unrouted_config(
+                host_dir, inputs_dir / "config-shadows" / m.host_dir, patch
+            )
+            _ensure_mount_point(host_dir / filename)
+            specs.append(
+                VolumeSpec(
+                    shadow,
+                    f"{m.container_path}/{filename}",
+                    sharing=Sharing.PRIVATE,
+                    read_only=True,
+                )
+            )
 
         if not m.credential_file:
             continue
@@ -670,10 +684,9 @@ def _set_provider_handle(
 
     The variables contain a token, model data, and a base URL for each
     protocol. The ``--provider`` option selects *provider* at run time. For a
-    routed provider, *base_prefix* is the vault loopback and *token* is a
-    phantom token. For an exposed provider, these values are the upstream URL
-    and the real token. The variable format is the same for both provider
-    types.
+    vaulted provider, *token* is a phantom, and *base_prefix* is the vault
+    loopback (native) or upstream (transparent). An exposed provider uses
+    its upstream URL and a real token.
     """
     handle = provider.name.upper()
     env[f"TEROK_PROVIDER_{handle}_TOKEN"] = token
@@ -732,15 +745,10 @@ def _materialize_exposed_providers(
 
 def _inject_vault_tokens(
     roster: AgentRoster,
-    scope: str,
-    task_id: str,
+    spec: ContainerEnvSpec,
     *,
-    vault_transport: Literal["direct", "socket"] = "direct",
-    vault_required: bool = False,
-    credential_set: str = "default",
     per_container: PerContainerResources | None = None,
     mounts_base: Path,
-    expose_credential_providers: frozenset[str] = frozenset(),
 ) -> tuple[dict[str, str], dict[str, str], dict[Path, bytes]]:
     """Return the vault environment, tokens by provider and this launch's marker files.
 
@@ -748,8 +756,8 @@ def _inject_vault_tokens(
 
     - **Auth**: picks the phantom-token env var from ``token_env`` keyed by
       the stored credential type (Phase 1).
-    - **Transport**: resolves the shared vault address and writes it into
-      every route's ``socket_env`` / ``base_url_env`` (Phase 2).
+    - **Routing**: native clients get bridge addresses; transparently
+      intercepted clients keep their upstream endpoints (Phase 2).
     - **SSH signer**: creates a phantom token for the SSH signer when the
       scope has registered SSH keys (Phase 3).
     - **Login state**: brings the login files in *mounts_base* up to date
@@ -768,36 +776,47 @@ def _inject_vault_tokens(
     versus a soft-fail to empty results (standalone default).
     """
     from terok_executor.credentials.auth import write_login_state
+    from terok_executor.credentials.extractors import CRED_TYPE_OAUTH, credential_type
     from terok_executor.credentials.vault_commands import scan_leaked_credentials
     from terok_executor.integrations.sandbox import SandboxConfig
 
     cfg = SandboxConfig()
+    transparent = spec.vault_proxy == "mitm"
+    exposed = spec.expose_credential_providers
     try:
-        grants = _issue_vault_grants(roster, cfg, scope, task_id, credential_set)
+        grants = _issue_vault_grants(roster, cfg, spec)
     except _VaultUnavailable as exc:
-        if vault_required:
+        if spec.vault_required:
             raise SystemExit(str(exc)) from None
         return {}, {}, {}
     if not grants.tokens and not grants.ssh_token:
         return {}, {}, {}
 
     real_logins = {agent for agent, _ in scan_leaked_credentials(mounts_base, roster=roster)}
-    logins = write_login_state(
-        roster, grants.credentials, mounts_base, keep=expose_credential_providers | real_logins
-    )
+    logins = write_login_state(roster, grants.credentials, mounts_base, keep=exposed | real_logins)
+    if transparent and spec.disabled_vault_patch_providers:
+        # Without a URL override gate a disabled OAuth login would still
+        # reach the proxy. Keep explicit provider handles, not a default login.
+        for agent, info in roster.auth_providers.items():
+            if agent not in spec.disabled_vault_patch_providers:
+                continue
+            name = info.credential_provider or agent
+            if credential_type(grants.credentials.get(name)) == CRED_TYPE_OAUTH:
+                login = mounts_base / info.host_dir_name / roster.vault_routes[name].credential_file
+                logins[login] = b""
 
     # Per-container ports if the caller allocated them (production path);
     # fallback to the host-singleton ``cfg`` fields for tests + ad-hoc
     # callers that don't pass them.  In production the runner always
     # provides ``per_container`` so concurrent containers get distinct ports.
     ports = per_container if per_container is not None else cfg
-    use_socket = vault_transport == "socket"
+    use_socket = spec.vault_transport == "socket"
     broker_port = None if use_socket else ports.token_broker_port
 
     env: dict[str, str] = {}
     for name in grants.tokens:
-        env |= _routed_provider_env(roster, name, grants, broker_port)
-    if grants.tokens:
+        env |= _routed_provider_env(roster, name, grants, broker_port, transparent=transparent)
+    if grants.tokens and not transparent:
         env |= _vault_bridge_env(roster, grants, broker_port, use_socket=use_socket)
     if grants.ssh_token:
         env["TEROK_SSH_SIGNER_TOKEN"] = grants.ssh_token
@@ -839,7 +858,7 @@ def _vault_step(failure: str, message: str) -> Iterator[None]:
 
 
 def _issue_vault_grants(
-    roster: AgentRoster, cfg: SandboxConfig, scope: str, task_id: str, credential_set: str
+    roster: AgentRoster, cfg: SandboxConfig, spec: ContainerEnvSpec
 ) -> _VaultGrants:
     """Mint this task's tokens for every routed provider with a stored credential."""
     # Provider YAML is live host configuration, not image content. Update vault
@@ -861,7 +880,10 @@ def _issue_vault_grants(
             "Vault token injection failed. Check logs for details.",
         ),
     ):
+        scope, task_id, credential_set = spec.credential_scope, spec.task_id, spec.credential_set
         stored = set(db.list_credentials(credential_set))
+        if spec.vault_proxy == "mitm":
+            stored -= roster.exposed_provider_names(spec.expose_credential_providers)
         routed = [name for name in roster.vault_routes if name in stored]
         # SSH signer token is independent of provider credentials — a project
         # with SSH keys but no API creds should still get TEROK_SSH_SIGNER_*.
@@ -872,7 +894,12 @@ def _issue_vault_grants(
 
 
 def _routed_provider_env(
-    roster: AgentRoster, name: str, grants: _VaultGrants, broker_port: int | None
+    roster: AgentRoster,
+    name: str,
+    grants: _VaultGrants,
+    broker_port: int | None,
+    *,
+    transparent: bool,
 ) -> dict[str, str]:
     """Return the variables that send one provider's clients through the vault.
 
@@ -888,7 +915,6 @@ def _routed_provider_env(
     route = roster.vault_routes[name]
     provider = roster.providers.get(name)
     token = grants.tokens[name]
-    location = resolve_vault_location(token_broker_port=broker_port)
     env: dict[str, str] = {}
 
     stored_type = credential_type(grants.credentials[name])
@@ -897,6 +923,12 @@ def _routed_provider_env(
         env[token_var] = token
     env.update(dict.fromkeys(route.token_env_aliases, token))
 
+    if transparent:
+        if provider and provider.serves:
+            _set_provider_handle(env, provider, token, provider.upstream)
+        return env
+
+    location = resolve_vault_location(token_broker_port=broker_port)
     if route.socket_env:
         env[route.socket_env] = location.socket
     if route.ca_cert_env:

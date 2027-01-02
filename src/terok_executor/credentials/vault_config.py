@@ -246,6 +246,26 @@ def apply_shared_config_patches(
             _logger.debug("Applied config patch for %s → %s", name, config_path)
 
 
+def snapshot_unrouted_config(shared_dir: Path, inputs_dir: Path, patch: dict) -> Path:
+    """Mask the native client's URL/socket overrides for one transparent task.
+
+    Compare against each native rendering, not the current credential type:
+    another task may use a different credential, and older post-login
+    patches have no ownership sidecar. Never edit the shared settings.
+    """
+    source = _safe_config_path(shared_dir, patch["file"])
+    snapshot = _safe_config_path(inputs_dir, patch["file"])
+    _write_nofollow(snapshot, _read_nofollow(source) or b"")
+    location = resolve_vault_location()
+    records = [
+        _patch_record(_credential_type_overlay(patch, kind), location, routes_only=True)
+        for kind in (None, *patch.get("by_credential_type", {}))
+    ]
+    if not _remove_records_from_config(snapshot, records):
+        raise ConfigPatchError(f"Cannot remove native vault routes from {source}")
+    return snapshot
+
+
 def resolve_vault_location(token_broker_port: int | None = None) -> VaultLocation:
     """Return the in-container vault address.
 
@@ -504,15 +524,33 @@ def _read_yaml_mapping(config_path: Path, *, warn_on_error: bool) -> dict | None
     return parsed if isinstance(parsed, dict) else {}
 
 
+def _patch_record(patch: dict, location: VaultLocation, *, routes_only: bool = False) -> dict:
+    """Describe the exact values a native client receives in its vendor config."""
+    fmt = "yaml" if "yaml_set" in patch else "toml"
+    templates = patch[f"{fmt}_set"]
+    values = {k: _substitute(v, location) for k, v in templates.items()}
+    fields = {k: v for k, v in values.items() if not routes_only or v != templates[k]}
+    if "toml_table" not in patch:
+        return {"kind": f"{fmt}_top", "values": fields}
+    record = {
+        "kind": "toml_table",
+        "table": patch["toml_table"],
+        "match": patch["toml_match"],
+        "values": fields,
+    }
+    if routes_only:
+        record["generated"] = {**patch["toml_match"], **values}
+    return record
+
+
 def _apply_toml_patch(config_path: Path, patch: dict, location: VaultLocation) -> list[dict]:
     """Patch top-level TOML keys or an array-of-tables entry."""
     existing = _read_toml_mapping(config_path, warn_on_error=True) or {}
 
-    values = {k: _substitute(v, location) for k, v in patch["toml_set"].items()}
-    records: list[dict[str, Any]]
+    record = _patch_record(patch, location)
+    values = record["values"]
     if "toml_table" not in patch:
         existing.update(values)
-        records = [{"kind": "toml_top", "values": values}]
     else:
         table_key = patch["toml_table"]
         match_criteria = patch["toml_match"]
@@ -528,26 +566,17 @@ def _apply_toml_patch(config_path: Path, patch: dict, location: VaultLocation) -
             ),
             None,
         )
-        created = target is None
+        record["created"] = target is None
         if target:
             target.update(values)
         else:
             entries.append({**match_criteria, **values})
             existing[table_key] = entries
-        records = [
-            {
-                "kind": "toml_table",
-                "table": table_key,
-                "match": match_criteria,
-                "values": values,
-                "created": created,
-            }
-        ]
 
     import tomli_w
 
     _write_nofollow(config_path, tomli_w.dumps(existing).encode("utf-8"))
-    return records
+    return [record]
 
 
 def _apply_yaml_patch(config_path: Path, patch: dict, location: VaultLocation) -> list[dict]:
@@ -560,14 +589,13 @@ def _apply_yaml_patch(config_path: Path, patch: dict, location: VaultLocation) -
     yaml.preserve_quotes = True
     existing = _read_yaml_mapping(config_path, warn_on_error=True) or {}
 
-    values = {k: _substitute(v, location) for k, v in patch["yaml_set"].items()}
-    for k in patch["yaml_set"]:
-        existing[k] = values[k]
+    record = _patch_record(patch, location)
+    existing.update(record["values"])
 
     buf = io.BytesIO()
     yaml.dump(existing, buf)
     _write_nofollow(config_path, buf.getvalue())
-    return [{"kind": "yaml_top", "values": values}]
+    return [record]
 
 
 def _remove_records_from_config(config_path: Path, records: list[dict]) -> bool:
@@ -625,8 +653,9 @@ def _remove_toml_table_record(existing: dict, record: dict) -> bool:
     )
     if target is None:
         return False
+    generated = target == record.get("generated")
     changed = _drop_unchanged(target, record)
-    if record.get("created") and target == match:
+    if generated or (record.get("created") and target == match):
         entries.remove(target)
         changed = True
     if not entries:

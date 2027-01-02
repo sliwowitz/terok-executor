@@ -146,6 +146,14 @@ class TestComposeEgress:
         exposed = roster.compose_egress(exposed_credential_providers=frozenset({"claude"}))
         assert set(exposed.provider_allow) == {ANTHROPIC_API, ANTHROPIC_REFRESH}
         assert not set(exposed.provider_allow) & set(exposed.deny_to_vault)
+        assert not set(exposed.provider_allow) & set(exposed.relay_hosts)
+
+    def test_api_projection_distinguishes_shared_and_refresh_only_hosts(self) -> None:
+        """The relay may mediate shared APIs but only the host may refresh OAuth."""
+        hosts = load_roster().compose_egress().relay_hosts
+        assert hosts == tuple(sorted(set(hosts)))
+        assert {ANTHROPIC_API, OPENAI_BACKEND, GITLAB_APEX, SONARCLOUD_APEX} <= set(hosts)
+        assert not {ANTHROPIC_REFRESH, OPENAI_REFRESH} & set(hosts)
 
     def test_empty_roster_empty_projection(self) -> None:
         """An empty roster yields an empty projection, not an error."""

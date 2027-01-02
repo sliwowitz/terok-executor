@@ -639,12 +639,20 @@ class AgentRunner:
             volumes, task_dir, required="TEROK_CONTAINER_PROTOCOL" in env
         )
         self._require_host_setup()
+        cfg = self.sandbox.config
+        # Sidecar tools use real logins, never a task's vault routing.
+        interception = cfg.interception if has_task_inputs else "off"
+        transparent = interception != "off"
+        if has_task_inputs:
+            try:
+                cfg.validate_interception(runtime or "crun")
+            except ValueError as exc:
+                raise BuildError(str(exc)) from exc
         if has_task_inputs or env.get("CODE_REPO"):
             try:
                 require_image_input_protocol(self.runtime.image(image))
             except RuntimeError as exc:
                 raise BuildError(str(exc)) from exc
-        cfg = self.sandbox.config
 
         # Per-container socket dir / TCP ports.  Allocated here so the
         # mount, the env vars the in-container bridge reads, and the
@@ -674,7 +682,9 @@ class AgentRunner:
                 )
             )
 
-        env = _service_env(env, cfg.services_mode, per_container)
+        # A transparent task reaches the broker only through its proxy.
+        workload = replace(per_container, token_broker_port=None) if transparent else per_container
+        env = _service_env(env, cfg.services_mode, workload)
         # The sidecar's gate fields follow the same predicate as the mutually
         # exclusive socket/port bridge variables: a token in the prepared env.
         gate_token = env.get("TEROK_GATE_TOKEN")
@@ -699,6 +709,8 @@ class AgentRunner:
             gate_token=gate_token,
             gate_port=gate_port,
             allow_debugger=allow_debugger,
+            interception=interception,
+            task_dir=task_dir if transparent else None,
         )
         # Fail closed: a missing sidecar means the supervisor OCI hook
         # never fires, so the container would launch with no vault,
@@ -718,7 +730,7 @@ class AgentRunner:
 
         loopback_ports = tuple(
             p
-            for p in (gate_port, per_container.token_broker_port, per_container.ssh_signer_port)
+            for p in (gate_port, workload.token_broker_port, workload.ssh_signer_port)
             if p is not None
         )
 
@@ -744,6 +756,8 @@ class AgentRunner:
             runtime=runtime,
             loopback_ports=loopback_ports,
             relay_only=egress.deny_to_vault,
+            relay_hosts=egress.relay_hosts if transparent else (),
+            interception=interception,
             provider_allow=egress.provider_allow,
             project_allow=project_allow,
             override=override,
@@ -1273,6 +1287,7 @@ class AgentRunner:
                 agent_config_dir=agent_config_dir,
                 envs_dir=mounts_base,
                 timezone=request.timezone,
+                vault_proxy=self.sandbox.config.vault_proxy,
                 vault_transport=(
                     "socket" if self.sandbox.config.services_mode == "socket" else "direct"
                 ),

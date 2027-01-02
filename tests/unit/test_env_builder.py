@@ -643,6 +643,113 @@ class TestExtraVolumes:
 # ---------------------------------------------------------------------------
 
 
+class TestTransparentVault:
+    """Keep task grants and private shadows, not the native forwarding addresses."""
+
+    @pytest.mark.parametrize("transport", ["direct", "socket"])
+    def test_clients_keep_upstream_and_ssh_transport(
+        self, workspace, envs_dir, roster, tmp_path, transport
+    ):
+        cfg = _make_vault_db_with_ssh_keys(tmp_path)
+        db = cfg.open_credential_db()
+        try:
+            for provider in ("gitlab", "openai", "mistral", "openrouter"):
+                db.store_credential("default", provider, {"type": "api_key", "key": "sk-test"})
+        finally:
+            db.close()
+        spec = _spec(
+            workspace,
+            envs_dir,
+            credential_scope="myproj",
+            vault_proxy="mitm",
+            vault_transport=transport,
+        )
+        with patch("terok_executor.integrations.sandbox.SandboxConfig", return_value=cfg):
+            result = assemble_container_env(spec, roster)
+        env = result.env
+        excluded = {
+            "ANTHROPIC_BASE_URL",
+            "ANTHROPIC_UNIX_SOCKET",
+            "CODEX_CA_CERTIFICATE",
+            "VIBE_CONSOLE_BASE_URL",
+            "GITLAB_API_HOST",
+            "API_PROTOCOL",
+            "TEROK_TOKEN_BROKER_PORT",
+            "TEROK_VAULT_SOCKET",
+            "TEROK_VAULT_LOOPBACK_PORT",
+            "TEROK_VAULT_TLS_PORT",
+        }
+        assert not excluded & env.keys()
+        for key in ("ANTHROPIC_API_KEY", "GITLAB_TOKEN", "OPENAI_API_KEY", "MISTRAL_API_KEY"):
+            assert env[key].startswith("terok-p-")
+        assert env["CODEX_CONNECTORS_TOKEN"] == env["OPENAI_API_KEY"]
+        assert env["TEROK_PROVIDER_ANTHROPIC_TOKEN"] == env["ANTHROPIC_API_KEY"]
+        endpoint = roster.providers["openrouter"]
+        base = endpoint.upstream + endpoint.serves["openai-chat"]
+        assert env["TEROK_PROVIDER_OPENROUTER_BASE_OPENAI_CHAT"] == base
+        assert env["TEROK_OC_OPENROUTER_BASE_URL"] == base
+        assert env["TEROK_SSH_SIGNER_TOKEN"].startswith("terok-p-")
+        assert ("TEROK_SSH_SIGNER_SOCKET" in env) == (transport == "socket")
+
+    def test_native_config_is_shadowed_without_disturbing_concurrent_tasks(self, base_spec, roster):
+        import tomllib
+
+        from terok_util import yaml
+
+        cfg_dir = base_spec.envs_dir / "_codex-config"
+        cfg_dir.mkdir()
+        cfg = cfg_dir / "config.toml"
+        cfg.write_text('theme = "dark"\n')
+        assemble_container_env(base_spec, roster, caller_manages_vault=True)
+        native = cfg.read_text()
+        assert "chatgpt_base_url" in native
+        transparent = dataclasses.replace(base_spec, vault_proxy="mitm")
+        result = assemble_container_env(transparent, roster, caller_manages_vault=True)
+        shadows = {
+            v.host_path.parent.name: v
+            for v in result.volumes
+            if "config-shadows" in v.host_path.parts
+        }
+        assert all(v.read_only for v in shadows.values())
+        assert tomllib.loads(shadows["_codex-config"].host_path.read_text()) == {"theme": "dark"}
+        assert tomllib.loads(shadows["_vibe-config"].host_path.read_text()) == {}
+        assert not yaml.load(shadows["_gh-config"].host_path.read_text())
+        assert cfg.read_text() == native
+
+    @pytest.mark.parametrize("disabled", [True, False])
+    def test_default_oauth_still_needs_consent(
+        self, workspace, envs_dir, roster, tmp_path, disabled
+    ):
+        cfg = _make_vault_db(tmp_path, "openai", {"type": "oauth", "access_token": "oa-tok"})
+        spec = _spec(
+            workspace,
+            envs_dir,
+            vault_proxy="mitm",
+            disabled_vault_patch_providers=frozenset({"codex"}) if disabled else None,
+        )
+        with patch("terok_executor.integrations.sandbox.SandboxConfig", return_value=cfg):
+            result = assemble_container_env(spec, roster)
+        token = result.env["TEROK_PROVIDER_OPENAI_TOKEN"]
+        assert token.startswith("terok-p-")
+        login = _find_vol(result.volumes, str(CONTAINER_HOME / ".codex" / "auth.json"))
+        assert login.read_only
+        assert (token in login.host_path.read_text()) != disabled
+
+    def test_exposed_login_never_gets_a_phantom(self, workspace, envs_dir, roster, tmp_path):
+        cfg = _make_vault_db(tmp_path)
+        spec = _spec(
+            workspace,
+            envs_dir,
+            vault_proxy="mitm",
+            expose_credential_providers=frozenset({"claude"}),
+        )
+        with patch("terok_executor.integrations.sandbox.SandboxConfig", return_value=cfg):
+            result = assemble_container_env(spec, roster)
+        assert "ANTHROPIC_API_KEY" not in result.env
+        assert "TEROK_PROVIDER_ANTHROPIC_TOKEN" not in result.env
+        assert roster.providers["anthropic"].api_hosts().isdisjoint(result.egress.relay_hosts)
+
+
 class TestVaultTokenInjection:
     """Verify vault token injection."""
 

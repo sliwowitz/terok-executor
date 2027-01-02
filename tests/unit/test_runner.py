@@ -710,6 +710,57 @@ def prepared_input_launch(tmp_path):
 class TestPreparedInputMounts:
     """Prepared launches must preserve the reserved host-owned input channel."""
 
+    @pytest.mark.parametrize(("transport", "scope"), [("socket", "providers"), ("tcp", "all")])
+    def test_interception_wires_one_policy_to_shield_and_supervisor(
+        self, prepared_input_launch, transport, scope
+    ):
+        """Only the proxy, not the workload, gets access to the broker over TCP."""
+        from terok_executor.roster import AgentRoster
+
+        sandbox, runner, _, kwargs = prepared_input_launch
+        sandbox.config = replace(
+            sandbox.config,
+            services_mode=transport,
+            vault_proxy="mitm",
+            mitm_scope=scope,
+            experimental=True,
+        )
+        egress = AgentRoster.shared().compose_egress()
+        with (
+            patch.object(type(sandbox.config), "validate_interception") as validate,
+            patch("terok_executor.integrations.sandbox.write_sidecar") as sidecar,
+        ):
+            runner.launch_prepared(**kwargs, egress=egress)
+        validate.assert_called_once_with("crun")
+        spec = sandbox.run.call_args.args[0]
+        wiring = sidecar.call_args.kwargs
+        assert spec.interception == wiring["interception"] == scope
+        assert spec.task_dir == wiring["task_dir"]
+        assert spec.relay_hosts == egress.relay_hosts
+        assert spec.relay_only == egress.deny_to_vault
+        assert "TEROK_TOKEN_BROKER_PORT" not in spec.env
+        assert wiring["per_container"].token_broker_port not in spec.loopback_ports
+
+    def test_interception_refused_without_experimental(self, prepared_input_launch):
+        """A missing opt-in must not silently launch an unmediated task."""
+        from terok_executor.container.build import BuildError
+
+        sandbox, runner, _, kwargs = prepared_input_launch
+        sandbox.config = replace(sandbox.config, vault_proxy="mitm", experimental=False)
+        with pytest.raises(BuildError, match="experimental"):
+            runner.launch_prepared(**kwargs)
+        sandbox.run.assert_not_called()
+
+    def test_tool_without_task_inputs_never_intercepts(self, prepared_input_launch):
+        """Direct tool credentials stay outside the task's observation path."""
+        sandbox, runner, _, kwargs = prepared_input_launch
+        sandbox.config = replace(sandbox.config, vault_proxy="mitm", experimental=True)
+        kwargs.update(env={}, volumes=[])
+        with patch("terok_executor.integrations.sandbox.write_sidecar") as sidecar:
+            runner.launch_prepared(**kwargs)
+        assert sandbox.run.call_args.args[0].interception == "off"
+        assert sidecar.call_args.kwargs["interception"] == "off"
+
     @pytest.mark.parametrize("field", ["host_path", "read_only", "live"])
     def test_invalid_input_contract_fails_before_setup(
         self, prepared_input_launch, tmp_path, field
