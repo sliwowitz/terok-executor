@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.12, <3.16"
 resolution-markers = [
     "python_full_version >= '3.15' and platform_python_implementation != 'PyPy'",
@@ -336,7 +336,7 @@ name = "cffi"
 version = "2.1.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "pycparser", marker = "(python_full_version < '3.15' and implementation_name != 'PyPy') or (implementation_name != 'PyPy' and platform_python_implementation != 'PyPy')" },
+    { name = "pycparser", marker = "implementation_name != 'PyPy'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/9e/ef/008a1939e372c06329a3fce4279c02f328488f3526744906eeec3da7ad5f/cffi-2.1.1.tar.gz", hash = "sha256:dd31f52ea1086513bb9df30f8fcee9b8918323ae067a3d5b78bc826a000712be", size = 530807, upload-time = "2026-08-03T21:21:18.939Z" }
 wheels = [
@@ -1238,7 +1238,7 @@ name = "librt"
 version = "0.17.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "mypy-extensions", marker = "python_full_version < '3.15' or platform_python_implementation != 'PyPy'" },
+    { name = "mypy-extensions" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/ed/82/9b31a8cd0fe33fde43132f43d2dab766976afc0d3d0763ea6082c4385b22/librt-0.17.0.tar.gz", hash = "sha256:fd18d1f708f78577556a7d76505048b9e3ad6ff61b8d9c91616a5a3f1e6c770b", size = 240190, upload-time = "2026-11-19T14:10:49.327Z" }
 wheels = [
@@ -2699,6 +2699,7 @@ wheels = [
 [[package]]
 name = "terok-executor"
 source = { editable = "." }
+default-groups = ["dev", "test"]
 dependencies = [
     { name = "agent-client-protocol" },
     { name = "jinja2" },
@@ -2747,8 +2748,8 @@ requires-dist = [
     { name = "pydantic", specifier = "~=2.13" },
     { name = "rich", specifier = "~=15.0" },
     { name = "ruamel-yaml", specifier = "==0.19.1" },
-    { name = "terok-sandbox", specifier = ">=0.8.0,<0.9.0" },
-    { name = "terok-util", specifier = ">=0.5.2,<0.6.0" },
+    { name = "terok-sandbox", git = "https://github.com/sliwowitz/terok-sandbox?rev=feat%2Fkit-execution" },
+    { name = "terok-util", git = "https://github.com/sliwowitz/terok-util?rev=feat%2Fkit-execution" },
     { name = "tomli-w", specifier = "~=1.2" },
 ]
 
@@ -2782,8 +2783,8 @@ test = [
 
 [[package]]
 name = "terok-sandbox"
-version = "0.8.0"
-source = { registry = "https://pypi.org/simple" }
+version = "0.8.1.dev580+g840b9944f"
+source = { git = "https://github.com/sliwowitz/terok-sandbox?rev=feat%2Fkit-execution#840b9944f6c1978fdd9326676ac8a0b6002452b9" }
 dependencies = [
     { name = "aiohttp" },
     { name = "cryptography" },
@@ -2798,10 +2799,6 @@ dependencies = [
     { name = "terok-clearance" },
     { name = "terok-shield" },
     { name = "terok-util" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/5a/e2/5b0fcbd23eabeb02f134e76ece5decd0684f0d5bf7781bdc6738e6f15f2c/terok_sandbox-0.8.0.tar.gz", hash = "sha256:46ebdd0c479e1f9d959e875d215f216b9f85bc03bbe5ef0963256db59e4693e3", size = 1154834, upload-time = "2026-12-30T19:59:30.166Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/35/bc/ec98d564141e01fad7f3408877f9637422573875761e640c989a5fbd32c3/terok_sandbox-0.8.0-py3-none-any.whl", hash = "sha256:14960e17bd35a730b87b23c41b13f0d9fbf0f8a126eb8e3857260d09f5920135", size = 507072, upload-time = "2026-12-30T19:59:28.115Z" },
 ]
 
 [[package]]
@@ -2820,17 +2817,13 @@ wheels = [
 
 [[package]]
 name = "terok-util"
-version = "0.5.2"
-source = { registry = "https://pypi.org/simple" }
+version = "0.5.3.dev210+g0d4c99107"
+source = { git = "https://github.com/sliwowitz/terok-util?rev=feat%2Fkit-execution#0d4c9910780857c820a6837d12547c1c01ed00c7" }
 dependencies = [
     { name = "jinja2" },
     { name = "packaging" },
     { name = "platformdirs" },
     { name = "ruamel-yaml" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/c4/44/457ac65ad0afbc088d87224a05dcaa14e3442b187cf18a66757c73058e42/terok_util-0.5.2.tar.gz", hash = "sha256:159eca3ab7174c415b18dad959a8ab6274feafae5466b9fd83eb0662bb7426a8", size = 307537, upload-time = "2026-12-31T16:33:29.176Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/90/2c/5535009cfbe1e34607c453a7576bb9a9ed685aad001624ac88473ed0bccb/terok_util-0.5.2-py3-none-any.whl", hash = "sha256:64e084edc2a3b33cd7b203658a7d2ca4d731a8ea97cd425e46c2bd18e01c2b27", size = 135216, upload-time = "2026-12-31T16:33:27.811Z" },
 ]
 
 [[package]]
