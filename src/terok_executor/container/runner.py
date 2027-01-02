@@ -25,10 +25,11 @@ from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from typing import IO, TYPE_CHECKING, Any, Literal, cast
 
-from terok_util import require_host_tool, require_setup, sanitize_log_text
+from terok_util import GuestIdentity, require_host_tool, require_setup, sanitize_log_text
 
 from terok_executor._util import detect_host_timezone
 from terok_executor.bindings import HostBindings
+from terok_executor.guest import DEFAULT_GUEST, guest_path
 from terok_executor.integrations.sandbox import (
     BrokerContext,
     SandboxConfig,
@@ -644,15 +645,26 @@ class AgentRunner:
         except ValueError as exc:
             raise BuildError(str(exc)) from exc
 
-        has_task_inputs = _validate_task_input_mounts(
-            volumes, task_dir, required="TEROK_CONTAINER_PROTOCOL" in env
-        )
         self._require_host_setup()
+        selected_image = self.runtime.image(image)
+        try:
+            observed = selected_image.inspect()
+            if observed is None:
+                raise BuildError(f"Cannot launch image {image!r}: image is absent")
+            guest = GuestIdentity.from_labels(observed.labels)
+        except (RuntimeError, ValueError) as exc:
+            raise BuildError(str(exc)) from exc
+        has_task_inputs = _validate_task_input_mounts(
+            volumes, task_dir, required="TEROK_CONTAINER_PROTOCOL" in env, guest=guest
+        )
         if has_task_inputs or env.get("CODE_REPO"):
             try:
-                require_image_input_protocol(self.runtime.image(image))
+                require_image_input_protocol(selected_image, inspection=observed)
             except RuntimeError as exc:
                 raise BuildError(str(exc)) from exc
+        bootstrap_root = runtime == "krun" or observed.labels.get("ai.terok.kit-root") == "true"
+        if bootstrap_root:
+            command = ["init-ssh-and-repo.sh", "--bootstrap-only", *(command or ["bash"])]
         cfg = self.sandbox.config
 
         # Per-container socket dir / TCP ports.  Allocated here so the
@@ -733,7 +745,9 @@ class AgentRunner:
 
         spec = RunSpec(
             container_name=name,
-            image=image,
+            image=observed.id,
+            guest=guest,
+            bootstrap_root=bootstrap_root,
             env=env,
             volumes=tuple(volumes),
             command=tuple(command),
@@ -1458,7 +1472,11 @@ def _service_env(
 
 
 def _validate_task_input_mounts(
-    volumes: Sequence[VolumeSpec], task_dir: Path, *, required: bool
+    volumes: Sequence[VolumeSpec],
+    task_dir: Path,
+    *,
+    required: bool,
+    guest: GuestIdentity = DEFAULT_GUEST,
 ) -> bool:
     """Require the reserved input mount and reject aliases or child overlays.
 
@@ -1466,17 +1484,18 @@ def _validate_task_input_mounts(
     contract can omit them. Parent configuration mounts and sibling paths
     remain available; only the input subtree is reserved.
     """
+    input_path = guest_path(CONTAINER_AGENT_INPUTS, guest)
     inputs = []
     for volume in volumes:
         destination = PurePosixPath(posixpath.normpath("/" + volume.container_path.lstrip("/")))
-        if destination.is_relative_to(CONTAINER_AGENT_INPUTS):
-            if volume.container_path != CONTAINER_AGENT_INPUTS:
+        if destination.is_relative_to(input_path):
+            if volume.container_path != input_path:
                 raise BuildError(f"Task input path is reserved: {volume.container_path!r}")
             inputs.append(volume)
     if not inputs and not required:
         return False
     if len(inputs) != 1:
-        raise BuildError(f"Expected exactly one task input mount at {CONTAINER_AGENT_INPUTS}")
+        raise BuildError(f"Expected exactly one task input mount at {input_path}")
     [volume] = inputs
     expected = agent_input_dir(task_dir)
     if volume.host_path != expected or not volume.read_only or not volume.live:

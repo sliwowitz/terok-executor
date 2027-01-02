@@ -354,13 +354,12 @@ class TestKrunHostLaunchArgs:
         env_assignments = [args[i + 1] for i, t in enumerate(args) if t == "-e"]
         assert "TEROK_CONTAINER_RUNTIME=krun" in env_assignments
 
-    def test_overrides_image_user_to_root(self, tmp_path: Path, _vault_backed) -> None:
+    def test_leaves_bootstrap_identity_to_runner(self, tmp_path: Path, _vault_backed) -> None:
         with patch("terok_executor.krun._ensure_safe_runtime_dir", return_value=tmp_path):
             tmp_path.chmod(0o700)
             args = KrunHost(cfg=_vault_backed).launch_args()
 
-        user_idx = args.index("--user")
-        assert args[user_idx + 1] == "root"
+        assert "--user" not in args
 
     def test_points_dns_at_pasta_link_local_forwarder(self, tmp_path: Path, _vault_backed) -> None:
         """``--dns 169.254.1.1`` — pasta's forwarder, the one address that's

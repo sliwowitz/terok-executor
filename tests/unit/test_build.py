@@ -837,7 +837,7 @@ class TestTemplateRendering:
         - ``/usr/sbin/sshd`` — the actual binary invocation
         - ``setsid`` — the supervisor loop runs in a detached session so
           the outer init shell exiting can't take it down
-        - ``AllowUsers dev root`` + ``PermitRootLogin without-password``
+        - ``AllowUsers $1 root`` + ``PermitRootLogin without-password``
           override flags — sshd is started with these as ``-o`` args
           (first-wins) so both the dev (default for agents that refuse
           uid 0) and root login paths work; the baked sshd_config keeps
@@ -857,11 +857,12 @@ class TestTemplateRendering:
         assert "setsid" in text
         # Extract just the krun-gate block so unrelated checks elsewhere
         # in the script don't false-positive these assertions.
-        block_start = text.find('"${TEROK_CONTAINER_RUNTIME:-}" == "krun"')
+        block_start = text.find('"${TEROK_CONTAINER_RUNTIME:-}" == krun')
         assert block_start >= 0, "krun gate disappeared"
         block_end = text.find("\nfi\n", block_start)
         block = text[block_start:block_end]
-        assert "AllowUsers dev root" in block
+        assert "AllowUsers $1 root" in block
+        assert 'sshd-supervisor "${TEROK_GUEST_USER}"' in block
         assert "PermitRootLogin without-password" in block
 
     def test_l0_hardens_sshd_to_pubkey_only_dev_only_no_forwarding(self) -> None:

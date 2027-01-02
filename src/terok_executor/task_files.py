@@ -14,11 +14,14 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from terok_util import (
+    GuestIdentity,
     open_untrusted_directory,
     read_untrusted_text,
     untrusted_file_lock,
     write_untrusted_text,
 )
+
+from .guest import DEFAULT_GUEST, guest_path
 
 if TYPE_CHECKING:
     from .integrations.sandbox import (
@@ -58,7 +61,7 @@ def agent_event_dir(task_dir: Path) -> Path:
 
 def require_task_input_protocol(
     container: Container, *, inspection: ContainerInspection | None = None
-) -> None:
+) -> ImageInspection:
     """Refuse obsolete task inputs without treating inspection failures as upgrade requests.
 
     Reuse *inspection* when the caller has already observed the retained
@@ -85,11 +88,14 @@ def require_task_input_protocol(
             "Rebuild the agent and project images, then recreate the task. "
             "Its shared vendor configuration and session files can be retained."
         )
+    return image
 
 
-def require_image_input_protocol(image: Image) -> ImageInspection:
-    """Return the inspected image, rejecting obsolete task inputs before launch."""
-    observed = _inspect_protocol_image(image)
+def require_image_input_protocol(
+    image: Image, *, inspection: ImageInspection | None = None
+) -> ImageInspection:
+    """Reject obsolete task inputs, reusing an existing immutable image observation."""
+    observed = inspection if inspection is not None else _inspect_protocol_image(image)
     if observed.labels.get(INPUTS_PROTOCOL_LABEL) != INPUTS_PROTOCOL:
         raise InputProtocolMismatch(
             f"Image {image.ref!r} lacks the safe workspace initialization protocol. "
@@ -98,7 +104,9 @@ def require_image_input_protocol(image: Image) -> ImageInspection:
     return observed
 
 
-def agent_config_volumes(agent_config_dir: Path) -> tuple[VolumeSpec, ...]:
+def agent_config_volumes(
+    agent_config_dir: Path, *, guest: GuestIdentity = DEFAULT_GUEST
+) -> tuple[VolumeSpec, ...]:
     """Bind task state read-write and host instructions read-only.
 
     The directory mount exposes prompts published after background startup.
@@ -113,11 +121,19 @@ def agent_config_volumes(agent_config_dir: Path) -> tuple[VolumeSpec, ...]:
             # Acquisition itself prepares each mount root without following task-created links.
             pass
     return (
-        VolumeSpec(agent_config_dir, CONTAINER_AGENT_CONFIG, sharing=Sharing.PRIVATE),
         VolumeSpec(
-            inputs, CONTAINER_AGENT_INPUTS, sharing=Sharing.PRIVATE, read_only=True, live=True
+            agent_config_dir, guest_path(CONTAINER_AGENT_CONFIG, guest), sharing=Sharing.PRIVATE
         ),
-        VolumeSpec(events, CONTAINER_AGENT_EVENTS, sharing=Sharing.PRIVATE, live=True),
+        VolumeSpec(
+            inputs,
+            guest_path(CONTAINER_AGENT_INPUTS, guest),
+            sharing=Sharing.PRIVATE,
+            read_only=True,
+            live=True,
+        ),
+        VolumeSpec(
+            events, guest_path(CONTAINER_AGENT_EVENTS, guest), sharing=Sharing.PRIVATE, live=True
+        ),
     )
 
 

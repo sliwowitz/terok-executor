@@ -5,7 +5,9 @@
 
 from __future__ import annotations
 
+import json
 import re
+from collections.abc import Mapping
 from typing import Any
 
 from terok_util import GuestIdentity
@@ -55,3 +57,16 @@ def image_guest(base: str, user: str | dict[str, Any] | None = None) -> GuestIde
     ):
         raise ValueError(f"Expected a non-root image account and a simple absolute home: {guest}")
     return guest
+
+
+def kit_metadata(labels: Mapping[str, str]) -> dict[str, Any]:
+    """Read the launch contract from the exact selected image, never from a guest file."""
+    if KIT_LABEL not in labels:
+        return {}
+    try:
+        contract = json.loads(labels[KIT_LABEL])
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Invalid image Kit label") from exc
+    if not isinstance(contract, dict) or not isinstance(contract.get("provides"), dict):
+        raise ValueError("Invalid image Kit contract: expected a provides mapping")
+    return contract

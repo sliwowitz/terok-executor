@@ -1538,8 +1538,13 @@ def podman_free(monkeypatch: pytest.MonkeyPatch, fake_podman: Path) -> list[list
     monkeypatch.setattr("terok_executor.credentials.auth.subprocess.run", _record)
     monkeypatch.setattr(
         "terok_executor.credentials.auth.podman_userns_args",
-        lambda: ["--userns=keep-id:uid=1000,gid=1000"],
+        lambda *, guest: [f"--userns=keep-id:uid={guest.uid},gid={guest.gid}"],
     )
+    from terok_executor.integrations.sandbox import ImageInspection
+
+    runtime = MagicMock()
+    runtime.image.return_value.inspect.return_value = ImageInspection("auth-image-id", {})
+    monkeypatch.setattr("terok_executor.credentials.auth.PodmanRuntime", lambda: runtime)
     return calls
 
 
@@ -1571,7 +1576,7 @@ class TestPrepareLoginSession:
             ) as session:
                 assert Path(session.argv[0]).is_absolute()
                 assert Path(session.argv[0]).name == "podman"
-                assert "terok-l1:test" in session.argv
+                assert "auth-image-id" in session.argv
                 assert session.argv[-1] == "claude"
                 mount_arg = f"{session.auth_dir}:/home/dev/.claude:Z"
                 assert mount_arg in session.argv

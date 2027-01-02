@@ -33,6 +33,7 @@ from typing import TYPE_CHECKING
 
 from rich.console import Console
 from terok_util import (
+    GuestIdentity,
     UnsafePathError,
     find_host_tool,
     open_untrusted_directory,
@@ -43,9 +44,11 @@ from terok_util import (
     write_untrusted_bytes,
 )
 
+from terok_executor.guest import CODEX_KIT_HOME, guest_path, kit_metadata
 from terok_executor.integrations.sandbox import (
     CODEX_SHARED_OAUTH_MARKER,
     PHANTOM_CREDENTIALS_MARKER,
+    PodmanRuntime,
 )
 
 from .vendor_files import CLAUDE_LOGIN_FILE, CODEX_LOGIN_FILE, MAX_CREDENTIAL_BYTES
@@ -865,6 +868,14 @@ def _prepare_login_session(
 ) -> AuthSession:
     """Build a login session with its selected roster route publisher."""
     _check_podman()
+    observed = PodmanRuntime().image(image).inspect()
+    if observed is None:
+        raise SystemExit(f"Authentication image {image!r} is absent; build it first")
+    guest = GuestIdentity.from_labels(observed.labels)
+    codex_kit = provider.name == "codex" and "codex" in kit_metadata(observed.labels).get(
+        "provides", {}
+    )
+    mount_target = CODEX_KIT_HOME if codex_kit else guest_path(provider.container_mount, guest)
 
     tmpdir = tempfile.TemporaryDirectory(prefix=f"terok-auth-{provider.name}-")
     host_dir = Path(tmpdir.name)
@@ -879,12 +890,24 @@ def _prepare_login_session(
     command = [*provider.command, "--device-auth"] if device_auth else list(provider.command)
     run_args = () if device_auth else provider.extra_run_args
 
-    cmd = [require_host_tool("podman"), "run", "--rm", *podman_userns_args(), "-it"]
+    cmd = [
+        require_host_tool("podman"),
+        "run",
+        "--rm",
+        *podman_userns_args(guest=guest),
+        "--user",
+        f"{guest.uid}:{guest.gid}",
+        "-it",
+        "-e",
+        f"HOME={guest.home}",
+    ]
+    if codex_kit:
+        cmd.extend(["-e", f"CODEX_HOME={CODEX_KIT_HOME}"])
     if run_args:
         cmd.extend(run_args)
-    cmd.extend(["-v", f"{host_dir}:{provider.container_mount}:Z"])
+    cmd.extend(["-v", f"{host_dir}:{mount_target}:Z"])
     cmd.extend(["--name", container_name])
-    cmd.append(image)
+    cmd.append(observed.id)
     cmd.extend(command)
 
     scope = f"for project: {project_id}" if project_id else "(host-wide)"

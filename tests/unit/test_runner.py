@@ -713,7 +713,7 @@ class TestPreparedInputMounts:
     """Prepared launches must preserve the reserved host-owned input channel."""
 
     @pytest.mark.parametrize("field", ["host_path", "read_only", "live"])
-    def test_invalid_input_contract_fails_before_setup(
+    def test_invalid_input_contract_fails_before_launch(
         self, prepared_input_launch, tmp_path, field
     ):
         from terok_executor.container.build import BuildError
@@ -723,7 +723,7 @@ class TestPreparedInputMounts:
         kwargs["volumes"][1] = replace(kwargs["volumes"][1], **{field: value})
         with pytest.raises(BuildError, match="input mount"):
             runner.launch_prepared(**kwargs)
-        setup.assert_not_called()
+        setup.assert_called_once_with()
         sandbox.run.assert_not_called()
 
     @pytest.mark.parametrize("protocol", ["", "obsolete", TASK_INPUT_PROTOCOL])
@@ -735,7 +735,7 @@ class TestPreparedInputMounts:
         kwargs["volumes"].pop(1)
         with pytest.raises(BuildError, match="exactly one"):
             runner.launch_prepared(**kwargs)
-        setup.assert_not_called()
+        setup.assert_called_once_with()
         sandbox.run.assert_not_called()
 
     def test_duplicate_input_mount_is_rejected(self, prepared_input_launch):
@@ -745,7 +745,7 @@ class TestPreparedInputMounts:
         kwargs["volumes"].append(kwargs["volumes"][1])
         with pytest.raises(BuildError, match="exactly one"):
             runner.launch_prepared(**kwargs)
-        setup.assert_not_called()
+        setup.assert_called_once_with()
         sandbox.run.assert_not_called()
 
     @pytest.mark.parametrize(
@@ -771,7 +771,7 @@ class TestPreparedInputMounts:
         kwargs["volumes"].append(VolumeSpec(tmp_path / "override", destination))
         with pytest.raises(BuildError, match="reserved"):
             runner.launch_prepared(**kwargs)
-        setup.assert_not_called()
+        setup.assert_called_once_with()
         sandbox.run.assert_not_called()
 
     @pytest.mark.parametrize("sealed", [False, True])
@@ -798,7 +798,7 @@ class TestPreparedInputMounts:
         kwargs["volumes"][1] = VolumeSpec(agent_input_dir(tmp_path), CONTAINER_AGENT_INPUTS)
         with pytest.raises(BuildError, match="input mount"):
             runner.launch_prepared(**kwargs)
-        setup.assert_not_called()
+        setup.assert_called_once_with()
         sandbox.run.assert_not_called()
 
     @pytest.mark.parametrize(
@@ -819,7 +819,7 @@ class TestPreparedInputMounts:
         kwargs["volumes"] = [VolumeSpec(tmp_path / "custom", CONTAINER_AGENT_CONFIG + "/custom")]
         runner.launch_prepared(**kwargs)
         sandbox.run.assert_called_once()
-        sandbox.runtime.image.assert_not_called()
+        sandbox.runtime.image.return_value.inspect.assert_called_once_with()
 
 
 class TestLaunchPrepared:
@@ -899,7 +899,7 @@ class TestLaunchPrepared:
 
         spec = sandbox.run.call_args[0][0]
         assert spec.container_name == "terok-x"
-        assert spec.image == "terok-l1-cli:test"
+        assert spec.image == "image-id"
         assert spec.env == {"FOO": "bar"}
         assert spec.command == ("bash",)
         assert spec.task_dir == tmp_path

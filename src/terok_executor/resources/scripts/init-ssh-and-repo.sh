@@ -17,57 +17,42 @@ set -euo pipefail
 #   (bridge env vars — TEROK_SSH_SIGNER_PORT, TEROK_SSH_SIGNER_TOKEN, TEROK_TOKEN_BROKER_PORT, GH_TOKEN —
 #    are consumed by ensure-bridges.sh, sourced below)
 
-: "${HOME:=/home/dev}"
+# The image labels resolved by the host define one workload account. A root
+# bootstrap is only an installation phase; neither the workload nor later
+# exec/login sessions inherit its root identity.
+: "${TEROK_GUEST_USER:=dev}"
+: "${TEROK_GUEST_HOME:=/home/dev}"
+: "${TEROK_GUEST_UID:=1000}"
+: "${TEROK_GUEST_GID:=1000}"
+: "${HOME:=${TEROK_GUEST_HOME}}"
+bootstrap_only=false
+if [[ "${1:-}" == --bootstrap-only ]]; then
+  bootstrap_only=true
+  shift
+  [[ $# -gt 0 ]] || { echo "Bootstrap needs a workload command" >&2; exit 2; }
+fi
 
-# Under krun ``podman exec`` can't enter the guest, so we ship an
-# sshd inside the image and reach it via the per-task ``-p HOST:22``
-# forward.  Done first so ``terok login`` can attach even if the rest
-# of init fails (DNS-inside-guest is a separate follow-up).
-#
-# The gate is ``TEROK_CONTAINER_RUNTIME=krun`` — set by terok's
-# ``_project_runtime_flags`` only when launching under krun, alongside
-# the ``--user root`` override that gives this block the write access
-# it needs (the L0's ``USER dev`` is the right default under crun for
-# AI agents that refuse uid 0, but under krun sshd needs to start as
-# root and drop to the authenticated user on connection).
-#
-# Sshd runs as root, listens on 22, and authenticates against
-# ``/etc/ssh/authorized_keys.d/terok`` (set globally as
-# ``AuthorizedKeysFile`` in the baked sshd_config.d/00-terok.conf, so
-# both ``dev`` and ``root`` SSH logins look the same file up — no
-# per-home wiring needed).  The bind-mounted host pubkey overlays
-# that file at task launch.  ``-o`` overrides relax the baked
-# ``PermitRootLogin no`` + ``AllowUsers dev`` for this sshd instance
-# only — first-wins, ``-o`` is processed before the config file.
-#
-# The supervisor loop restarts sshd if it crashes (panic, OOM, etc.);
-# ``setsid`` puts the loop in its own session so SIGHUP from the outer
-# init shell (which exits after ``exec bash`` below) can't take it down.
-if [[ "${TEROK_CONTAINER_RUNTIME:-}" == "krun" && "$(id -u)" == "0" ]]; then
-  # sshd builds a clean session env via PAM — the daemon's inherited
-  # podman ``-e`` env is intentionally NOT propagated to user sessions.
-  # ``PermitUserEnvironment=yes`` makes sshd read ``~/.ssh/environment``
-  # (NAME=VALUE, one per line, literal values) right after auth, before
-  # any /etc/profile or /etc/bashrc — works regardless of distro or L1
-  # image vintage.
-  echo ">> starting sshd supervisor on TCP 22 (krun mode — root + dev login)"
+# krun has no podman exec into the guest. Start sshd before anything that
+# could fail during workspace setup, and let its detached loop restart it.
+# A global authorized-keys path serves both workload and explicit root logins.
+if [[ "${TEROK_CONTAINER_RUNTIME:-}" == krun && "$(id -u)" == 0 ]]; then
+  echo ">> starting sshd supervisor on TCP 22 (krun mode — root + ${TEROK_GUEST_USER} login)"
   mkdir -p /run/sshd
   setsid bash -c '
     while :; do
       /usr/sbin/sshd -D -e \
-        -o "AllowUsers dev root" \
+        -o "AllowUsers $1 root" \
         -o "PermitRootLogin without-password" \
         -o "PermitUserEnvironment yes"
       echo "[sshd-supervisor] sshd exited (code $?); restarting in 1s" >&2
       sleep 1
     done
-  ' </dev/null &
+  ' sshd-supervisor "${TEROK_GUEST_USER}" </dev/null &
 
-  # Inverse-list filter: drop shell-internal / login-set vars (the PAM
-  # session sets them) and bash's own exported namespace; everything
-  # else is podman's ``-e`` payload, propagated automatically.  Newline
-  # values would corrupt the line-oriented file and are skipped.
-  install -d -m 0700 -o dev -g dev /home/dev/.ssh
+  # PAM deliberately cleans the session environment. Preserve the launch
+  # payload in sshd's literal NAME=VALUE file, excluding login/shell state
+  # and values that cannot be represented in that line-oriented format.
+  install -d -m 0700 -o "${TEROK_GUEST_UID}" -g "${TEROK_GUEST_GID}" "${TEROK_GUEST_HOME}/.ssh"
   {
     while IFS= read -r name; do
       case "$name" in
@@ -80,15 +65,24 @@ if [[ "${TEROK_CONTAINER_RUNTIME:-}" == "krun" && "$(id -u)" == "0" ]]; then
           ;;
       esac
     done < <(compgen -e)
-  } > /home/dev/.ssh/environment
-  chown dev:dev /home/dev/.ssh/environment
-  chmod 0600 /home/dev/.ssh/environment
+  } > "${TEROK_GUEST_HOME}/.ssh/environment"
+  chown "${TEROK_GUEST_UID}:${TEROK_GUEST_GID}" "${TEROK_GUEST_HOME}/.ssh/environment"
+  chmod 0600 "${TEROK_GUEST_HOME}/.ssh/environment"
+fi
 
-  # Drop to dev so git operations below produce dev-owned files (the
-  # operator's ssh login can't ``git pull`` against root-owned ``.git``).
-  # managed-settings.json is written by the post-drop block — /etc/claude-code
-  # is dev-owned per agents/claude.yaml, so dev's write lands cleanly.
-  exec runuser -u dev -- bash "$0" "$@"
+# Installed Kit lifecycle hooks run once per boot, before Git or managed
+# settings. The hook runner handles root/user phases itself where needed.
+if [[ "${TEROK_KIT_STARTED:-}" != 1 && -x /usr/local/lib/terok/kit-start ]]; then
+  /usr/local/lib/terok/kit-start
+fi
+export TEROK_KIT_STARTED=1
+
+# Drop the entire original launch command, not only this script's child shell:
+# a parent `bash -lc 'init && agent'` must not resume as root after init exits.
+if $bootstrap_only; then
+  exec runuser -u "${TEROK_GUEST_USER}" -- env \
+    HOME="${TEROK_GUEST_HOME}" USER="${TEROK_GUEST_USER}" LOGNAME="${TEROK_GUEST_USER}" \
+    TEROK_KIT_STARTED=1 "$@"
 fi
 
 # Per-task permission mode: write managed settings for agents that need
@@ -350,7 +344,7 @@ if command -v nvfortran >/dev/null 2>&1; then
   nvfortran --version || true
 fi
 
-# Refresh the agent/provider readiness manifest (/home/dev/.terok/agents.json)
+# Refresh the agent/provider readiness manifest ($HOME/.terok/agents.json)
 # from the container's live state.  Advisory metadata: the command is absent
 # in the sidecar image (which ships no agents), and a failure must never abort
 # startup, so the launch stays best-effort.

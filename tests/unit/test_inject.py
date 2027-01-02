@@ -3,6 +3,7 @@
 
 """Follow-ups use the same live host-owned channel in shared and sealed tasks."""
 
+from dataclasses import replace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -69,7 +70,8 @@ def test_followup_size_is_validated_before_runtime_access(tmp_path, sandbox, cha
 
 def test_missing_input_mount_requires_recreation(sandbox):
     """Legacy containers cannot fall back to writing a writable task path."""
-    sandbox.runtime.container.return_value.mounts = []
+    container = sandbox.runtime.container.return_value
+    container.inspect.return_value = replace(container.inspect.return_value, mounts=())
     with pytest.raises(RuntimeError, match="recreate"):
         inject_prompt("task", "Instruction")
     sandbox.copy_to.assert_not_called()

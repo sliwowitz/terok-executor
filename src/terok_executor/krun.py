@@ -149,7 +149,7 @@ class KrunHost:
     def launch_args(self) -> list[str]:
         """Extra ``podman run`` args terok must splice in for a krun launch.
 
-        Four things that all reach across the orchestrator/runtime
+        Three things that all reach across the orchestrator/runtime
         boundary into executor's domain — the L0 image, the host
         keypair, the in-guest ``init-ssh-and-repo.sh``, and the DNS
         forwarder address — so they live here together rather than
@@ -161,17 +161,13 @@ class KrunHost:
           host-wide and concurrent containers share the source).
         - Set ``TEROK_CONTAINER_RUNTIME=krun`` so the init script's krun
           gate fires.
-        - Override the L0's ``USER dev`` directive with ``--user root``
-          so the in-guest sshd can start, listen on TCP 22, and drop to
-          the authenticated user on connection.  ``USER dev`` is the
-          right default under crun (AI agents that refuse uid 0); under
-          krun the session uid comes from which ``ssh user@…`` the
-          operator picks.
         - ``--dns 169.254.1.1`` — kept for unshielded runs; under
           shield-up the bind-mounted resolv.conf overrides this anyway.
 
         Doesn't include ``--runtime krun`` itself or krun's microVM-sizing
         annotations — those are orchestrator-level decisions terok keeps.
+        The runner requests root bootstrap through ``RunSpec.bootstrap_root``;
+        the init script drops the entire workload to the image's guest account.
         """
         kp = self.keypair
         return [
@@ -179,8 +175,6 @@ class KrunHost:
             f"{kp.public_path}:/etc/ssh/authorized_keys.d/terok:ro,z",
             "-e",
             "TEROK_CONTAINER_RUNTIME=krun",
-            "--user",
-            "root",
             "--dns",
             _PASTA_DNS_FORWARDER,
         ]
