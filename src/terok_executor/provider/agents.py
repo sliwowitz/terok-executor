@@ -111,7 +111,7 @@ def prepare_agent_config_dir(spec: AgentConfigSpec) -> Path:
     write_untrusted_text(inputs_dir / "terok-executor.sh", wrapper)
 
     # Write SessionStart hook — only for providers that support it (Claude)
-    if resolved.supports_session_hook:
+    if resolved.supports_session_hook and "claude" not in roster.kit.get("provides", {}):
         shared_claude_dir = mounts_base / roster.mount_host_dir("_claude-config")
         _write_session_hook(shared_claude_dir / "settings.json")
 
@@ -134,7 +134,7 @@ def _configure_opencode(mounts_base: Path, roster: AgentRoster) -> None:
     instructions natively (works for both interactive and headless modes).
     """
     generation = roster.storage_generations.get("opencode")
-    if generation is None:
+    if generation is None or "opencode" in roster.kit.get("provides", {}):
         return
     host_dir = roster.mount_host_dir
     config = mounts_base / host_dir("_opencode-config")

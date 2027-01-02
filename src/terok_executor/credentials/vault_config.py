@@ -255,6 +255,7 @@ def codex_kit_volumes(
     providers: frozenset[str] | None = None,
     disabled_providers: frozenset[str] = frozenset(),
     credential_set: str = "default",
+    broker_api_key: bool = False,
 ) -> list[VolumeSpec]:
     """Keep Codex preferences shared, but endpoints and daemon state task-private.
 
@@ -273,10 +274,17 @@ def codex_kit_volumes(
     with _failure_as_patch_error("Failed to prepare task-private Codex Kit configuration"):
         with open_untrusted_directory(shared, create=True):
             pass
-        if "codex" in disabled_providers:
+        # Terok gates the subscription route separately. An issued API-key
+        # grant still needs the native broker when OAuth was not opted in.
+        credential = auth.credential_provider or "codex"
+        api_key = (
+            broker_api_key
+            and "codex" in disabled_providers
+            and _stored_credential_type(credential_set, credential) == "api_key"
+        )
+        if "codex" in disabled_providers and not api_key:
             _remove_managed_patch_values(shared, "codex")
-        elif providers is None or "codex" in providers:
-            credential = auth.credential_provider or "codex"
+        elif api_key or providers is None or "codex" in providers:
             route = roster.vault_routes.get(credential)
             if route and route.shared_config_patch:
                 patch = _resolve_patch(route.shared_config_patch, route, credential, credential_set)

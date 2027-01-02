@@ -44,6 +44,7 @@ from terok_util import (
 from terok_executor._util import detect_host_timezone
 from terok_executor.bindings import HostBindings
 from terok_executor.credentials.vendor_files import MAX_CREDENTIAL_BYTES
+from terok_executor.guest import CODEX_KIT_HOME
 from terok_executor.integrations.sandbox import (
     CONTAINER_SSH_SIGNER_SOCKET,
     CONTAINER_VAULT_SOCKET,
@@ -374,11 +375,22 @@ def assemble_container_env(
     #     tier 3) are safe because they have no shared_config_patch.
     from terok_executor.credentials.vault_config import apply_shared_config_patches
 
+    for warning in roster.kit.get("warnings", []):
+        _logger.warning("Experimental Kit: %s", warning)
+    codex_kit = "codex" in roster.kit.get("provides", {})
+    enabled = spec.enabled_vault_patch_providers
+    disabled = spec.disabled_vault_patch_providers
+    if codex_kit:
+        # Keep the install tree visible. Only the vendor profile is shared,
+        # and per-task route choices must not rewrite another task's config.
+        env["CODEX_HOME"] = CODEX_KIT_HOME
+        enabled = (frozenset(roster.auth_providers) if enabled is None else enabled) - {"codex"}
+        disabled = (disabled or frozenset()) - {"codex"}
     apply_shared_config_patches(
         roster,
         mounts_base,
-        providers=spec.enabled_vault_patch_providers,
-        disabled_providers=spec.disabled_vault_patch_providers,
+        providers=enabled,
+        disabled_providers=disabled,
         credential_set=spec.credential_set,
     )
 
@@ -408,6 +420,20 @@ def assemble_container_env(
         task_tokens=task_tokens,
         logins=logins,
     )
+
+    if codex_kit:
+        from terok_executor.credentials.vault_config import codex_kit_volumes
+
+        volumes += codex_kit_volumes(
+            roster,
+            mounts_base,
+            spec.agent_config_dir.parent,
+            providers=spec.enabled_vault_patch_providers,
+            disabled_providers=spec.disabled_vault_patch_providers or frozenset(),
+            credential_set=spec.credential_set,
+            broker_api_key=roster.auth_providers["codex"].credential_provider in task_tokens
+            and "codex" not in spec.expose_credential_providers,
+        )
 
     # 9b. Leaked credential scan (runs regardless of caller_manages_vault —
     #     the shared mounts exist either way)
@@ -440,6 +466,17 @@ def assemble_container_env(
 
     # 13. Extra volumes
     volumes.extend(spec.extra_volumes)
+    volumes = list(spec.host_bindings.apply(volumes))
+    if mounts := roster.kit.get("mounts"):
+        from .kit_mounts import kit_volumes
+
+        volumes += kit_volumes(
+            mounts,
+            mounts_base=mounts_base,
+            task_dir=spec.agent_config_dir.parent,
+            existing=volumes,
+            guest=roster.guest,
+        )
 
     # 14. Egress projection — the firewall half of credential containment.
     #     The vault contains the credential; shield's generated deny tier keeps
@@ -451,7 +488,7 @@ def assemble_container_env(
 
     return ContainerEnvResult(
         env=env,
-        volumes=spec.host_bindings.apply(volumes),
+        volumes=tuple(volumes),
         egress=egress,
         broker_context=broker_context,
     )

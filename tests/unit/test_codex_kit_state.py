@@ -193,3 +193,19 @@ def test_profile_preferences_and_explicit_command_flags_win(shim, profile_args):
     )
     args = [*profile_args, "-c", 'model="explicit"', "exec", "prompt"]
     assert run(*args)["argv"] == args
+
+
+@pytest.mark.parametrize("scope, brokered", [("api-key", True), ("subscription", False)])
+def test_api_grant_independent_of_subscription_opt_in(tmp_path, roster, scope, brokered):
+    """Turning off subscription support must not suppress an issued API-key route."""
+    volumes = codex_kit_volumes(
+        roster,
+        tmp_path / "mounts",
+        tmp_path / "task",
+        providers=frozenset(),
+        disabled_providers=frozenset({"codex"}),
+        credential_set=scope,
+        broker_api_key=True,
+    )
+    expected = resolve_vault_location().url + "/v1" if brokered else None
+    assert _settings(volumes).get("openai_base_url") == expected

@@ -29,12 +29,13 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from pathlib import Path
+from typing import Any
 
 from pydantic import ValidationError
 from terok_util import GuestIdentity, deep_merge, namespace_config_dir, yaml
 
 from terok_executor.credentials.auth import AuthProvider
-from terok_executor.guest import guest_path
+from terok_executor.guest import CODEX_KIT_HOME, guest_path, kit_metadata
 from terok_executor.integrations.sandbox import DoctorCheck, SandboxConfig
 from terok_executor.provider.providers import Agent
 
@@ -83,6 +84,7 @@ class AgentRoster:
     """
 
     guest: GuestIdentity = GuestIdentity()
+    kit: dict[str, Any] = field(default_factory=dict)
     _agents: dict[str, Agent] = field(default_factory=dict)
     _providers: dict[str, Provider] = field(default_factory=dict)
     _auth_providers: dict[str, AuthProvider] = field(default_factory=dict)
@@ -255,7 +257,9 @@ class AgentRoster:
             replace(
                 mount,
                 host_dir=self._host_dir(mount.host_dir, mount.storage_owner),
-                container_path=guest_path(mount.container_path, self.guest),
+                container_path=CODEX_KIT_HOME
+                if mount.provider == "codex" and "codex" in self.kit.get("provides", {})
+                else guest_path(mount.container_path, self.guest),
             )
             for mount in self._mounts
             if self._has_storage(mount.storage_owner)
@@ -271,6 +275,7 @@ class AgentRoster:
         return replace(  # NOSONAR(S5886) - replace() returns the type of self
             self,
             guest=GuestIdentity.from_labels(labels),
+            kit=kit_metadata(labels),
             _image_generations=image_generations(labels, self._storage_generations),
         )
 
@@ -282,7 +287,9 @@ class AgentRoster:
         raise ValueError(f"Unknown shared mount {name!r} in this image")
 
     def _has_storage(self, owner: str) -> bool:
-        """Do not expose a legacy store for an uninstalled generation-aware agent."""
+        """Only reviewed Kit layouts can reuse native paths without masking installed files."""
+        if owner in self.kit.get("provides", {}) and owner != "codex":
+            return False
         return (
             self._image_generations is None
             or owner in self._image_generations
@@ -426,6 +433,11 @@ class AgentRoster:
         """
         deny = self.deny_to_vault_hosts(exposed_credential_providers=exposed_credential_providers)
         provider_allow = {host for p in self._providers.values() for host in p.egress_allow}
+        # A Kit never authorizes bypass of a brokered origin or a localhost service.
+        for grant in self.kit.get("grants", []):
+            host = grant.partition(":")[0].lower()
+            if host not in deny and host not in {"localhost", "*", "**"}:
+                provider_allow.add(grant)
         for name in self._exposed_provider_names(exposed_credential_providers):
             if provider := self._providers.get(name):
                 provider_allow |= provider.relayed_hosts()
