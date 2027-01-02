@@ -205,6 +205,7 @@ def test_default_base_image() -> None:
 def test_declared_guest_survives_all_layers(tmp_path: Path) -> None:
     """An existing login need not match its group name or the host login."""
     from terok_executor.container.build import prepare_build_context
+    from terok_executor.provider.agents import AgentConfigSpec, prepare_agent_config_dir
     from terok_executor.roster import AgentRoster
 
     guest = GuestIdentity("builder", "/srv/build", 1030, 1050)
@@ -223,6 +224,12 @@ def test_declared_guest_survives_all_layers(tmp_path: Path) -> None:
     assert "/srv/build/.terok/" in (tmp_path / "scripts/terok-initial-prompt.py").read_text()
     roster = AgentRoster.shared().for_image(guest.labels())
     assert any(m.container_path == guest.home + "/.codex" for m in roster.mounts)
+    task = prepare_agent_config_dir(
+        AgentConfigSpec(tmp_path, "task", mounts_base=tmp_path / "mounts", roster=roster)
+    )
+    wrappers = (task.parent / "agent-inputs" / "terok-executor.sh").read_text()
+    assert guest.home + "/.claude/projects/" in wrappers
+    assert "/home/dev/" not in wrappers
 
 
 def test_native_base_account_is_preserved_and_custom_user_validated() -> None:

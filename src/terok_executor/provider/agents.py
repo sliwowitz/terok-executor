@@ -106,7 +106,7 @@ def prepare_agent_config_dir(spec: AgentConfigSpec) -> Path:
     from .wrappers import generate_all_wrappers
 
     wrapper = generate_all_wrappers(storage_generations=roster.storage_generations).replace(
-        "/home/dev/.terok/", f"{roster.guest.home}/.terok/"
+        "/home/dev/", f"{roster.guest.home}/"
     )
     write_untrusted_text(inputs_dir / "terok-executor.sh", wrapper)
 
